@@ -621,6 +621,8 @@ function _project_diagonal(int, cosθ, sinθ)
     return m * cosθ + m * sinθ
 end
 
+_slice_angle(i, slices) = -π / 2 + i * (π / slices)
+
 function (sw::SlicedWasserstein)(
     left::PersistenceDiagram, right::PersistenceDiagram; matching=false
 )
@@ -645,7 +647,7 @@ function (sw::SlicedWasserstein)(
 
     total = 0.0
     for k in 0:(sw.slices - 1)
-        θ = -π / 2 + k * (π / sw.slices)
+        θ = _slice_angle(k, sw.slices)
         cosθ = cos(θ)
         sinθ = sin(θ)
 

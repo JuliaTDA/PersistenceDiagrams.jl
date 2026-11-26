@@ -256,6 +256,10 @@ upper triangle is evaluated (halving the work) and the result is returned as a
 returned. With `threaded=true`, the kernel must support concurrent calls. Each
 entry uses the same arithmetic as a serial call.
 
+For `SlicedWassersteinKernel`, sorted diagram and diagonal projections are
+cached when their combined Float64 payload fits `projection_cache_bytes`
+(default 32 MiB). Set this limit to zero to use pairwise projection and sorting.
+
 # Example
 
 ```jldoctest
@@ -284,7 +288,37 @@ true
 * [`PersistenceFisherKernel`](@ref)
 """
 function kernel_matrix(k::AbstractPersistenceKernel, diagrams; symmetric=true, threaded::Bool=false)
+    return _kernel_matrix(k, collect(diagrams), symmetric, threaded)
+end
+
+function kernel_matrix(k::SlicedWassersteinKernel, diagrams; symmetric=true,
+        threaded::Bool=false, projection_cache_bytes::Integer=32 * 2^20)
+    projection_cache_bytes >= 0 ||
+        throw(ArgumentError("projection_cache_bytes must be nonnegative"))
     diagrams = collect(diagrams)
+    if length(diagrams) < 2 || iszero(projection_cache_bytes) ||
+            !all(d -> d isa PersistenceDiagram, diagrams)
+        return _kernel_matrix(k, diagrams, symmetric, threaded)
+    end
+
+    slices = k.distance.slices
+    capacity = projection_cache_bytes ÷ (2 * sizeof(Float64)) ÷ slices
+    remaining = capacity
+    for diagram in diagrams
+        finite_count = count(isfinite, diagram)
+        finite_count > remaining && return _kernel_matrix(k, diagrams, symmetric, threaded)
+        remaining -= finite_count
+    end
+    remaining == capacity && return _kernel_matrix(k, diagrams, symmetric, threaded)
+    directions = map(0:(slices - 1)) do i
+        angle = _slice_angle(i, slices)
+        (cos(angle), sin(angle))
+    end
+    projections = [_sorted_projections(diagram, directions) for diagram in diagrams]
+    return _kernel_matrix(_ProjectedSWKernel(k.bandwidth), projections, symmetric, threaded)
+end
+
+function _kernel_matrix(k, diagrams, symmetric, threaded)
     n = length(diagrams)
     G = Matrix{Float64}(undef, n, n)
     if threaded && Threads.nthreads() > 1 && n > 1
@@ -317,6 +351,53 @@ function _kernel_column!(G, k, diagrams, j, symmetric)
         end
     end
     return nothing
+end
+
+struct _SortedSWProjections
+    points::Matrix{Float64}
+    diagonal::Matrix{Float64}
+end
+
+function _sorted_projections(diagram, directions)
+    finite = filter(isfinite, diagram)
+    points = Matrix{Float64}(undef, length(finite), length(directions))
+    diagonal = similar(points)
+    for (j, (cosθ, sinθ)) in enumerate(directions)
+        for (i, interval) in enumerate(finite)
+            points[i, j] = _project_point(interval, cosθ, sinθ)
+            diagonal[i, j] = _project_diagonal(interval, cosθ, sinθ)
+        end
+        sort!(view(points, :, j))
+        sort!(view(diagonal, :, j))
+    end
+    return _SortedSWProjections(points, diagonal)
+end
+
+struct _ProjectedSWKernel
+    bandwidth::Float64
+end
+
+@inline function _next_projection(a, b, i, j, slice)
+    @inbounds if j > size(b, 1) || (i <= size(a, 1) && !isless(b[j, slice], a[i, slice]))
+        return a[i, slice], i + 1, j
+    else
+        return b[j, slice], i, j + 1
+    end
+end
+
+function (k::_ProjectedSWKernel)(left::_SortedSWProjections, right::_SortedSWProjections)
+    total = 0.0
+    for slice in axes(left.points, 2)
+        a = b = c = d = 1
+        distance = 0.0
+        for _ in 1:(size(left.points, 1) + size(right.points, 1))
+            x, a, b = _next_projection(left.points, right.diagonal, a, b, slice)
+            y, c, d = _next_projection(right.points, left.diagonal, c, d, slice)
+            distance += abs(x - y)
+        end
+        total += distance
+    end
+    return exp(-(total / size(left.points, 2)) / (2 * k.bandwidth^2))
 end
 
 include("additional_kernels.jl")
