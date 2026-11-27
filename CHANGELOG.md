@@ -1,6 +1,23 @@
 # TDAPersistenceDiagrams v0.1.0 (unreleased)
 
+* Load scientific-type methods through a package extension on Julia 1.9 and
+  later, so ordinary persistence operations avoid loading ScientificTypes.
 * Add optional threaded Gram matrix evaluation with identical per-entry arithmetic.
+* Compute exact bottleneck distances with a geometric search that uses linear
+  workspace for intervals and their matching state. Recover an optimal matching
+  from the same search, with diagonal pairs and original interval indices.
+  Use an ordered sweep when all points share a birth or death coordinate
+  and diagonal costs are monotone along that line.
+* Compute exact Wasserstein matchings with shortest augmenting paths on a
+  compact rectangular cost matrix. Match essential intervals in birth order
+  and preserve the original indices of finite and diagonal matches.
+* Use ordered Wasserstein matching for large diagrams on a shared birth or
+  death coordinate. Recover full assignments with two bits per candidate
+  pair. For eligible zero-anchored W₁ inputs with the L∞ ground norm, solve
+  the convex flow in linear workspace and quasilinear time.
+* Use sparse shortest augmenting paths for W₁ with the L∞ ground norm and
+  W₂ with the Euclidean ground norm. Prune candidate pairs with geometric
+  bounds and match identical integer-coordinate W₁ points directly.
 
 * Correct the Sliced Wasserstein quadrature normalization (remove a second 1/π
   factor), changing distance and SW kernel values. Add pinned GUDHI numerical

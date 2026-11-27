@@ -58,7 +58,6 @@ using Hungarian
 using LinearAlgebra
 using RecipesBase
 using Random
-using ScientificTypes
 using Statistics
 using Tables
 
@@ -66,6 +65,9 @@ include("intervals.jl")
 include("diagrams.jl")
 include("tables.jl")
 include("matching.jl")
+include("wasserstein_flow.jl")
+include("wasserstein_assignment.jl")
+include("wasserstein_sparse.jl")
 include("kernels.jl")
 include("means.jl")
 
@@ -75,7 +77,10 @@ include("descriptors.jl")
 
 include("plotsrecipes.jl")
 
-include("scitypes.jl")
+if !isdefined(Base, :get_extension)
+    import ScientificTypes
+    include("scitypes.jl")
+end
 include("mlj.jl")
 include("descriptor_mlj.jl")
 include("tuning.jl")

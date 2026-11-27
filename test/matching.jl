@@ -63,6 +63,70 @@ end
     @test weight(Bottleneck(), diag1, diag1) ≡ 0.0
 end
 
+@testset "Geometric bottleneck search" begin
+    function check_assignment(left, right, distance)
+        result = matching(Bottleneck(), left, right)
+        n = length(left) + length(right)
+        @test weight(result) === distance
+        @test first.(result.matching) == 1:n
+        @test sort!(last.(result.matching)) == 1:n
+        costs = _adjacency_matrix(left, right)
+        @test maximum(costs[j, i] for (i, j) in result.matching) === distance
+        @test !isempty(matching(result))
+        return result
+    end
+
+    # The left bar can initially use the first right bar. Exposing that
+    # optional bar allows the second, required right bar to use the match.
+    left = PersistenceDiagram(vcat([(0.0, 4.0)], fill((8.0, 8.0), 64)))
+    right = PersistenceDiagram([(1.0, 3.0), (1.0, 5.0)])
+    @test Bottleneck()(left, right) === 1.0
+    @test Bottleneck()(PersistenceDiagram(left[1:8]), right) === 1.0
+    check_assignment(left, right, 1.0)
+    check_assignment(right, left, 1.0)
+
+    # The diagonal cost uses the floating-point midpoint, including rounding
+    # at the smallest positive distance.
+    tiny = nextfloat(0.0)
+    left = PersistenceDiagram(fill((0.0, tiny), 64))
+    right = PersistenceDiagram(Tuple{Float64,Float64}[])
+    @test Bottleneck()(left, right) === tiny
+    check_assignment(left, right, tiny)
+    check_assignment(right, left, tiny)
+
+    # Infinite intervals are matched in sorted birth order.
+    left = PersistenceDiagram([(Float64(i), Inf) for i in 64:-1:1])
+    right = PersistenceDiagram([(Float64(i) + 0.5, Inf) for i in 1:64])
+    @test Bottleneck()(left, right) === 0.5
+    @test Bottleneck()(left, PersistenceDiagram(right[1:63])) === Inf
+    check_assignment(left, right, 0.5)
+    unequal = matching(Bottleneck(), left, PersistenceDiagram(right[1:63]))
+    @test weight(unequal) === Inf && isempty(unequal)
+
+    # A permutation changes the original indices, including for equal bars.
+    pairs = [(Float64(i), Float64(i + 2)) for i in 1:10]
+    push!(pairs, (2.0, 4.0), (1.0, Inf))
+    left = PersistenceDiagram(pairs)
+    right = PersistenceDiagram(reverse(pairs))
+    check_assignment(left, right, 0.0)
+
+    # The essential class determines the radius, so the finite bars can
+    # all use the diagonal even when the diagrams have different sizes.
+    left = PersistenceDiagram(vcat(fill((0.0, 1.0), 12), [(3.0, Inf)]))
+    right = PersistenceDiagram([(13.0, Inf), (1.0, 2.0)])
+    check_assignment(left, right, 10.0)
+
+    # Both left intervals can reach the sole right interval, but only the
+    # shorter left interval may use the diagonal at the optimum radius.
+    for point in (d -> (0.0, d), d -> (-d, 0.0))
+        left = PersistenceDiagram(point.(vcat([1.75, 2.5], zeros(6))))
+        right = PersistenceDiagram([point(2.25)])
+        @test Bottleneck()(left, right) === 0.875
+        check_assignment(left, right, 0.875)
+        check_assignment(right, left, 0.875)
+    end
+end
+
 @testset "Wasserstein basics" begin
     diag1 = PersistenceDiagram([(1, 2), (5, 8)])
     diag2 = PersistenceDiagram([(1, 2), (3, 4), (5, 10)])
@@ -77,6 +141,99 @@ end
     end
 
     @test weight(Wasserstein(), diag1, diag1) ≡ 0.0
+end
+
+@testset "Compact Wasserstein assignment" begin
+    left = PersistenceDiagram(
+        vcat([(9.0, Inf), (0.0, 4.0), (-2.0, Inf), (20.0, 22.0)], fill((50.0, 50.0), 6))
+    )
+    right = PersistenceDiagram([(-1.0, Inf), (1.0, 5.0), (7.0, Inf), (-20.0, -18.0)])
+    for (p, q) in ((1, Inf), (2, 2), (3, 1.5))
+        distance = Wasserstein(p, q)
+        # One finite pair, two diagonal projections, and two essential pairs.
+        expected = (3 * (2^(1 / q))^p + 1 + 2^p)^(1 / p)
+        padded = PersistenceDiagram(vcat(right, fill(PersistenceInterval(50.0, 50.0), 6)))
+        for (a, b) in ((left, right), (right, left), (left, padded))
+            result = matching(distance, a, b)
+            n = length(a) + length(b)
+            @test first.(result.matching) == 1:n
+            @test sort!(last.(result.matching)) == 1:n
+            costs = _adjacency_matrix(a, b, Float64(p), Float64(q))
+            @test sum(costs[j, i] for (i, j) in result.matching)^(1 / p) ≈ expected
+            @test weight(result) ≈ expected
+            @test distance(a, b) === weight(result)
+        end
+    end
+end
+
+@testset "Ordered Wasserstein matching" begin
+    for interval in (x -> (4.0, 4.0 + x), x -> (-x, 0.0))
+        a = interval.([mod(17i, 73) / 8 for i in 1:34])
+        b = interval.([mod(31i, 67) / 8 for i in 1:65])
+        insert!(a, 4, (2.0, Inf))
+        insert!(b, 11, (2.25, Inf))
+        left, right = PersistenceDiagram(a), PersistenceDiagram(b)
+        for (p, q) in ((1, Inf), (1, 2), (2, 1), (2, 2))
+            metric = Wasserstein(p, q)
+            costs = _adjacency_matrix(left, right, Float64(p), Float64(q))
+            reference = TDAPersistenceDiagrams.hungarian(costs)[1]
+            expected = sum(costs[i, j] for (i, j) in enumerate(reference))^(1 / p)
+            for (x, y) in ((left, right), (right, left))
+                result = matching(metric, x, y)
+                n = length(x) + length(y)
+                @test first.(result.matching) == 1:n
+                @test sort!(last.(result.matching)) == 1:n
+                @test weight(result) ≈ expected
+                @test metric(x, y) === weight(result)
+                full = _adjacency_matrix(x, y, Float64(p), Float64(q))
+                @test sum(full[j, i] for (i, j) in result.matching)^(1 / p) ≈ expected
+            end
+        end
+    end
+
+    # An endpoint outside the integer grid still contributes its diagonal cost.
+    right = PersistenceDiagram(fill((0.0, 0x1p20), 32))
+    left = PersistenceDiagram(vcat([(0.0, 0x1p-80)], fill((0.0, 0x1p20), 32)))
+    @test Wasserstein()(left, right) === 0x1p-81
+    result = matching(Wasserstein(), left, right)
+    @test weight(result) === 0x1p-81
+    @test first(result.matching) == (1 => length(right) + 1)
+end
+
+@testset "Sparse Wasserstein matching" begin
+    PD = TDAPersistenceDiagrams
+    # A later row can take an occupied column and move its owner to the diagonal.
+    @test PD._sparse_shortest_assignment(
+        [1, 2, 4, 5], Int32[1, 1, 2, 2], [-2.0, -15.0, -3.0, -8.0], 2
+    ) == [0, 1, 2]
+
+    a = [(0.0, 2.0), (4.0, 8.0), (10.0, 10.5), (10.0, 10.5)]
+    b = [(0.5, 2.25), (4.0, 8.0), (10.25, 10.75), (19.0, 20.0), (20.0, 20.5)]
+    repeats = 128
+    l = [(x + 64k, y + 64k) for k in 1:repeats for (x, y) in a]
+    r = [(x + 64k, y + 64k) for k in repeats:-1:1 for (x, y) in b]
+    insert!(l, 6, (-3.0, Inf))
+    insert!(l, 12, (1.0, Inf))
+    insert!(r, 15, (3.0, Inf))
+    insert!(r, 30, (-4.0, Inf))
+    left, right = PersistenceDiagram(l), PersistenceDiagram(r)
+    for metric in (Wasserstein(), Wasserstein(2, 2))
+        p, q = metric.p, metric.q
+        costs = _adjacency_matrix(PersistenceDiagram(a), PersistenceDiagram(b), p, q)
+        reference = PD.hungarian(costs)[1]
+        local_cost = sum(costs[i, j] for (i, j) in enumerate(reference))
+        expected = (repeats * local_cost + 1 + 2^p)^(1 / p)
+        for (x, y) in ((left, right), (right, left))
+            result = matching(metric, x, y)
+            n = length(x) + length(y)
+            @test first.(result.matching) == 1:n
+            @test sort!(last.(result.matching)) == 1:n
+            @test weight(result) ≈ expected
+            @test metric(x, y) === weight(result)
+            pair_cost = sum(PD._distance(i, j, q)^p for (i, j) in matching(result))
+            @test pair_cost^(1 / p) ≈ expected
+        end
+    end
 end
 
 @testset "Empty diagrams" begin

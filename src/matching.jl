@@ -1,10 +1,3 @@
-# Tried to approximate the approach from
-# https://mrzv.org/publications/geometry-helps-distances-persistence-diagrams/alenex/ and
-# https://www2.cs.arizona.edu/~alon/papers/match.pdf with NearestNeighbors.jl but the
-# allocations were so high, it was slower for moderately sized inputs. This approach is also
-# much much simpler.
-# TODO: try it again some time.
-
 abstract type MatchingDistance end
 
 """
@@ -352,6 +345,273 @@ function _hopcroft_karp!(graph, ε)
     return matching, is_perfect
 end
 
+struct _BottleneckSide
+    points::Vector{NTuple{3,Float64}}
+    ranges::Vector{UnitRange{Int}}
+    matches::Vector{Int}
+    visited::Vector{Int}
+    parents::Vector{Int}
+    queue::Vector{Int}
+end
+
+function _BottleneckSide(points::Vector{NTuple{3,Float64}})
+    n = length(points)
+    return _BottleneckSide(points, Vector{UnitRange{Int}}(undef, n),
+        zeros(Int, n), zeros(Int, n), Vector{Int}(undef, n), Vector{Int}(undef, n))
+end
+
+function _bottleneck_points(diagram, point_ids, essential_ids)
+    points = NTuple{3,Float64}[]
+    sizehint!(points, length(diagram))
+    essential = Float64[]
+    for (i, interval) in enumerate(diagram)
+        b, d = birth(interval), death(interval)
+        isfinite(b) || return nothing
+        if d == Inf
+            push!(essential, b)
+            isnothing(essential_ids) || push!(essential_ids, i)
+        elseif isfinite(d)
+            center = midlife(interval)
+            isfinite(center) || return nothing
+            push!(points, (b, d, max(abs(b - center), abs(d - center))))
+            isnothing(point_ids) || push!(point_ids, i)
+        else
+            return nothing
+        end
+    end
+    return points, essential
+end
+
+function _bottleneck_sort!(values, ids)
+    if isnothing(ids)
+        sort!(values)
+    else
+        order = sortperm(values)
+        permute!(values, order)
+        permute!(ids, order)
+    end
+    return nothing
+end
+
+# Both lists are sorted by the search coordinate. Compare the actual
+# differences so a rounded endpoint cannot exclude a point at the radius.
+function _bottleneck_ranges!(source::_BottleneckSide, target::_BottleneckSide, radius)
+    points, others = source.points, target.points
+    start, stop = 1, 0
+    @inbounds for i in eachindex(points)
+        coordinate = first(points[i])
+        while start <= length(others) && coordinate - first(others[start]) > radius
+            start += 1
+        end
+        stop = max(stop, start - 1)
+        while stop < length(others) && first(others[stop + 1]) - coordinate <= radius
+            stop += 1
+        end
+        source.ranges[i] = start:stop
+    end
+    return nothing
+end
+
+# A point farther than the radius from the diagonal must be matched.
+# First cover the required left points. Then cover the required right
+# points using alternating paths that may expose an optional right point
+# while keeping the matched left points covered.
+function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, radius, exchange)
+    _bottleneck_ranges!(source, target, radius)
+    fill!(target.visited, 0)
+    @inbounds for root in eachindex(source.points)
+        (!iszero(source.matches[root]) || last(source.points[root]) <= radius) && continue
+        source.queue[1] = root
+        head, tail = 1, 1
+        endpoint = 0
+        while head <= tail && iszero(endpoint)
+            i = source.queue[head]
+            head += 1
+            coordinate = source.points[i][2]
+            for j in source.ranges[i]
+                target.visited[j] == root && continue
+                abs(target.points[j][2] - coordinate) <= radius || continue
+                target.visited[j] = root
+                target.parents[j] = i
+                mate = target.matches[j]
+                if iszero(mate) || (exchange && last(source.points[mate]) <= radius)
+                    iszero(mate) || (source.matches[mate] = 0)
+                    endpoint = j
+                    break
+                end
+                tail += 1
+                source.queue[tail] = mate
+            end
+        end
+        iszero(endpoint) && return false
+        while !iszero(endpoint)
+            i = target.parents[endpoint]
+            old = source.matches[i]
+            source.matches[i] = endpoint
+            target.matches[endpoint] = i
+            endpoint = old
+        end
+    end
+    return true
+end
+
+function _bottleneck_feasible!(left, right, radius)
+    fill!(left.matches, 0)
+    fill!(right.matches, 0)
+    return _bottleneck_cover!(left, right, radius, false) &&
+        _bottleneck_cover!(right, left, radius, true)
+end
+
+# On a common coordinate line, feasible pairs can be uncrossed. Consume
+# the endpoint whose diagonal costs are largest first. If an optional
+# point takes a match, every point behind it is optional too.
+function _bottleneck_on_line!(left, right, radius, step, partners)
+    n, m = length(left), length(right)
+    i, j = step == 1 ? (1, 1) : (n, m)
+    left_stop, right_stop = step == 1 ? (n + 1, m + 1) : (0, 0)
+    @inbounds begin
+        while i != left_stop && j != right_stop
+            gap = step * (first(left[i]) - first(right[j]))
+            if abs(gap) <= radius
+                isnothing(partners) || (partners[i] = j)
+                i += step
+                j += step
+            elseif gap < 0
+                last(left[i]) <= radius || return false
+                i += step
+            else
+                last(right[j]) <= radius || return false
+                j += step
+            end
+        end
+        return (i == left_stop || last(left[i]) <= radius) &&
+            (j == right_stop || last(right[j]) <= radius)
+    end
+end
+
+function _bottleneck_radius(feasible, essential, upper)
+    # Nonnegative Float64 bit patterns sort by value. Search that integer
+    # space for the smallest feasible radius, including subnormal distances.
+    lower_bits = reinterpret(UInt64, essential)
+    upper_bits = reinterpret(UInt64, upper)
+    while lower_bits < upper_bits
+        mid = lower_bits + ((upper_bits - lower_bits) >>> 1)
+        if feasible(reinterpret(Float64, mid))
+            upper_bits = mid
+        else
+            lower_bits = mid + 1
+        end
+    end
+    return reinterpret(Float64, lower_bits)
+end
+
+function _bottleneck_finite!(left_points, right_points, left_ids, right_ids, essential)
+    upper = essential
+    for points in (left_points, right_points), point in points
+        upper = max(upper, last(point))
+    end
+    if upper == essential || isempty(left_points) || isempty(right_points)
+        return upper, nothing
+    end
+
+    all_points = Iterators.flatten((left_points, right_points))
+    births = extrema(first, all_points)
+    deaths = extrema(p -> p[2], all_points)
+    if deaths[2] - deaths[1] > births[2] - births[1]
+        for points in (left_points, right_points)
+            map!(p -> (p[2], p[1], p[3]), points, points)
+        end
+    end
+    _bottleneck_sort!(left_points, left_ids)
+    _bottleneck_sort!(right_points, right_ids)
+    if left_points == right_points
+        return essential, eachindex(left_points)
+    end
+
+    if births[1] == births[2] || deaths[1] == deaths[2]
+        step = if issorted(left_points; by=last) && issorted(right_points; by=last)
+            -1
+        elseif issorted(left_points; by=last, rev=true) &&
+                issorted(right_points; by=last, rev=true)
+            1
+        else
+            0
+        end
+        if !iszero(step)
+            distance = _bottleneck_radius(essential, upper) do radius
+                _bottleneck_on_line!(left_points, right_points, radius, step, nothing)
+            end
+            isnothing(left_ids) && return distance, nothing
+            partners = zeros(Int, length(left_points))
+            feasible = _bottleneck_on_line!(left_points, right_points, distance, step, partners)
+            @assert feasible
+            return distance, partners
+        end
+    end
+
+    l, r = _BottleneckSide(left_points), _BottleneckSide(right_points)
+    distance = _bottleneck_radius(radius -> _bottleneck_feasible!(l, r, radius), essential, upper)
+    isnothing(left_ids) && return distance, nothing
+    # The last binary-search probe can be infeasible. Rebuild the matching
+    # at the exact radius before mapping the pairs back to diagram indices.
+    feasible = _bottleneck_feasible!(l, r, distance)
+    @assert feasible
+    return distance, l.matches
+end
+
+@inline function _diagram_pair!(pairs, n, m, i, j)
+    @inbounds pairs[i] = i => j
+    # Pair the two diagonal copies freed by this off-diagonal match.
+    @inbounds pairs[n + j] = (n + j) => (m + i)
+    return nothing
+end
+
+function _diagonal_assignment(n, m)
+    pairs = Vector{Pair{Int,Int}}(undef, n + m)
+    @inbounds for i in 1:n
+        pairs[i] = i => (m + i)
+    end
+    @inbounds for j in 1:m
+        pairs[n + j] = (n + j) => j
+    end
+    return pairs
+end
+
+function _bottleneck_search(left, right, with_matching=false)
+    left_ids, left_essential_ids = with_matching ? (Int[], Int[]) : (nothing, nothing)
+    right_ids, right_essential_ids = with_matching ? (Int[], Int[]) : (nothing, nothing)
+    left_data = _bottleneck_points(left, left_ids, left_essential_ids)
+    right_data = _bottleneck_points(right, right_ids, right_essential_ids)
+    (isnothing(left_data) || isnothing(right_data)) && return nothing
+    left_points, left_essential = left_data
+    right_points, right_essential = right_data
+    if length(left_essential) != length(right_essential)
+        return with_matching ? Matching(left, right, Inf, Pair{Int,Int}[], true) : Inf
+    end
+    _bottleneck_sort!(left_essential, left_essential_ids)
+    _bottleneck_sort!(right_essential, right_essential_ids)
+    essential = 0.0
+    for (a, b) in zip(left_essential, right_essential)
+        essential = max(essential, abs(a - b))
+    end
+    isfinite(essential) || return nothing
+
+    distance, partners = _bottleneck_finite!(left_points, right_points, left_ids, right_ids, essential)
+    with_matching || return distance
+
+    n, m = length(left), length(right)
+    pairs = _diagonal_assignment(n, m)
+    if !isnothing(partners)
+        @inbounds for (i, j) in zip(left_ids, partners)
+            iszero(j) || _diagram_pair!(pairs, n, m, i, right_ids[j])
+        end
+    end
+    for (i, j) in zip(left_essential_ids, right_essential_ids)
+        _diagram_pair!(pairs, n, m, i, j)
+    end
+    return Matching(left, right, distance, pairs, true)
+end
+
 """
     Bottleneck
 
@@ -366,9 +626,9 @@ where ``X`` and ``Y`` are the persistence diagrams and ``\\eta`` is a perfect ma
 between the intervals. Note the ``X`` and ``Y`` don't need to have the same number of
 points, as the diagonal points are considered in the matching as well.
 
-!!! warning
-Computing the bottleneck distance requires ``\\mathcal{O}(n^2)`` space and
-``\\mathcal{O}(n^3)time``. Be careful when computing distances between very large diagrams!
+The geometric search for large diagrams uses linear workspace for both the
+distance and the matching. If several matchings give the same optimal distance,
+the returned pairs may depend on the input order.
 
 # Usage
 
@@ -411,6 +671,10 @@ function (::Bottleneck)(left::PersistenceDiagram, right::PersistenceDiagram; mat
         end
     end
 
+    if max(length(left), length(right)) >= 8
+        result = _bottleneck_search(left, right, matching)
+        isnothing(result) || return result
+    end
     graph = BottleneckGraph(left, right)
     edges = graph.edges
 
@@ -466,8 +730,24 @@ between the intervals. Note the ``X`` and ``Y`` don't need to have the same numb
 points, as the diagonal points are considered in the matching as well.
 
 !!! warning
-Computing the Wasserstein distance requires ``\\mathcal{O}(n^2)`` space and
-``\\mathcal{O}(n^3)`` time. Be careful when computing distances between very large diagrams!
+For standard parameters (``1 \\le p < \\infty`` and ``q \\ge 1``), space usage
+is linear in the total number of intervals plus one cost per pair of finite
+intervals across the diagrams. Runtime can be cubic for large diagrams of
+similar size. Several distinct matchings can attain the same distance.
+
+Large diagrams with a common birth or death coordinate can use an ordered
+solver for ``p \\in \\{1, 2\\}`` and ``q \\in \\{1, 2, \\infty\\}``. It uses linear
+workspace for the distance, plus two bits per finite pair for the matching.
+For ``p = 1, q = \\infty``, diagrams on a common zero-anchored coordinate
+line can use a convex flow solver when the endpoints share a binary grid
+that fits the integer arithmetic. This uses linear workspace for both
+the distance and the matching.
+
+For W₁ with the L∞ ground norm and W₂ with the Euclidean ground norm, the
+sparse solver stores pairs that cost less than their two diagonal projections.
+Dense diagrams can use the compact rectangular assignment. W₁ can pair
+identical points first when integer coordinates make the pair and diagonal
+costs exactly representable.
 
 # Usage
 
@@ -512,6 +792,10 @@ function (w::Wasserstein)(
     end
 
     if count(!isfinite, left) == count(!isfinite, right)
+        if max(length(left), length(right)) >= 8 && 1 <= w.p < Inf && w.q >= 1
+            result = _wasserstein_assignment(w, left, right, matching)
+            isnothing(result) || return result
+        end
         adj = _adjacency_matrix(right, left, w.p, w.q)
         match = collect(i => j for (i, j) in enumerate(hungarian(adj)[1]))
 
