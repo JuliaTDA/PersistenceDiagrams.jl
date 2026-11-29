@@ -214,6 +214,9 @@ end
             PD._smoothed_measure(right, support, sigma))
         @test isequal(measures, reference)
     end
+    outside(a, b) = b - a > 15.0
+    @test PD._fisher_sparse_windows(0.0:10.0:1270.0, outside)
+    @test !PD._fisher_sparse_windows(vcat(range(0.0, 1.0; length=128), [1000.0]), outside)
 end
 
 @testset "kernel_matrix" begin

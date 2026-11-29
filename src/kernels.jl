@@ -200,6 +200,19 @@ function _fisher_repeated(points, ids, split, denominator)
     return left[ids], right[ids]
 end
 
+function _fisher_sparse_windows(coordinates, outside)
+    n = length(coordinates)
+    samples = 1:cld(n, 16):n
+    neighbors = 0
+    @inbounds for i in samples
+        coordinate = coordinates[i]
+        lo = searchsortedfirst(coordinates, coordinate; lt=outside)
+        hi = searchsortedlast(coordinates, coordinate; lt=outside)
+        neighbors += hi - lo + 1
+    end
+    return 3neighbors <= n * length(samples)
+end
+
 # A squared distance divided by the denominator of at least 746 evaluates
 # to zero in Float64 exp. Use the actual first-coordinate difference as a
 # lower bound to narrow the search, then traverse results in original order.
@@ -207,11 +220,15 @@ function _fisher_local(support, split, denominator, axis)
     n = length(support)
     order = sortperm(support; by=point -> point[axis])
     coordinates = [support[j][axis] for j in order]
+    outside(a, b) = b > a && (b - a)^2 / denominator >= 746.0
+    # One far-out point can inflate the span while most pairs remain close.
+    # Check sampled window occupancy before choosing the sparse traversal.
+    _fisher_sparse_windows(coordinates, outside) ||
+        return _fisher_triangle(support, split, denominator)
     values = Vector{Float64}(undef, n)
     active = zeros(UInt64, cld(n, 64))
     left = similar(values)
     right = similar(values)
-    outside(a, b) = b > a && (b - a)^2 / denominator >= 746.0
     @inbounds for i in eachindex(support)
         x = support[i]
         coordinate = x[axis]
