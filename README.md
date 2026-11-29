@@ -20,6 +20,29 @@ some functions for working with them. See the
 To compute persistent homology in this ecosystem, use
 [TDARipserer.jl](https://github.com/JuliaTDA/Ripserer.jl).
 
+## Where does a disappearing loop go?
+
+[![A birth–death diagram with two feature-to-feature matches and one match to the diagonal](docs/src/assets/diagram-matching.png)](docs/src/compare_shapes.md)
+
+The [worked example](docs/src/compare_shapes.md) follows each match and
+calculates the same distances by hand. After the local setup below, try
+the smallest case:
+
+```julia
+using TDAPersistenceDiagrams
+
+before = PersistenceDiagram([(0.5, 3.5), (2.75, 3.25)]; dim=1)
+after = PersistenceDiagram([(0.75, 3.0)]; dim=1)
+result = matching(Wasserstein(1, Inf), before, after)
+weight(result)  # 0.75
+matching(result)
+```
+
+- [Distances and matchings](docs/src/distances.md) for comparing diagrams.
+- [Vectorization](docs/src/vectorization.md) for generating features.
+- [Kernels](docs/src/kernels.md) for comparing diagram collections.
+- [MLJ models](docs/src/mlj.md) for learning pipelines.
+
 ## Fork scope and compatibility
 
 The starting point is upstream PersistenceDiagrams `0.9.10`
