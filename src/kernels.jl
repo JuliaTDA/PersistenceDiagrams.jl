@@ -109,11 +109,165 @@ function _smoothed_measure(points, support, σ)
         end
         ρ[i] = s
     end
-    total = sum(ρ)
+    return _normalize_measure!(ρ)
+end
+
+function _normalize_measure!(measure)
+    total = sum(measure)
     if total > 0
-        ρ ./= total
+        measure ./= total
     end
-    return ρ
+    return measure
+end
+
+@inline function _fisher_gaussian(x, y, denominator)
+    return exp(-((x[1] - y[1])^2 + (x[2] - y[2])^2) / denominator)
+end
+
+# Evaluate a symmetric Gaussian pair once. In every density sum, earlier
+# rows contribute the lower indices before this row adds the upper indices.
+function _fisher_triangle(support, split, denominator)
+    n = length(support)
+    left = zeros(n)
+    right = zeros(n)
+    @inbounds for i in 1:split
+        x = support[i]
+        same_side = left[i] + _fisher_gaussian(x, x, denominator)
+        for j in (i + 1):split
+            value = _fisher_gaussian(x, support[j], denominator)
+            same_side += value
+            left[j] += value
+        end
+        left[i] = same_side
+        other_side = 0.0
+        for j in (split + 1):n
+            value = _fisher_gaussian(x, support[j], denominator)
+            other_side += value
+            left[j] += value
+        end
+        right[i] = other_side
+    end
+    @inbounds for i in (split + 1):n
+        x = support[i]
+        same_side = right[i] + _fisher_gaussian(x, x, denominator)
+        for j in (i + 1):n
+            value = _fisher_gaussian(x, support[j], denominator)
+            same_side += value
+            right[j] += value
+        end
+        right[i] = same_side
+    end
+    return left, right
+end
+
+function _fisher_unique_support(support)
+    point_type = eltype(support)
+    ids = Vector{Int}(undef, length(support))
+    points = point_type[]
+    indices = Dict{point_type,Int}()
+    @inbounds for i in eachindex(support)
+        point = support[i]
+        id = get(indices, point, 0)
+        if iszero(id)
+            push!(points, point)
+            id = length(points)
+            indices[point] = id
+        end
+        ids[i] = id
+    end
+    return points, ids
+end
+
+# Reuse Gaussian values at repeated coordinates, then sum and expand the
+# densities in the original order. This retains the rounding of each sum.
+function _fisher_repeated(points, ids, split, denominator)
+    left = Vector{Float64}(undef, length(points))
+    right = similar(left)
+    gaussians = similar(left)
+    @inbounds for i in eachindex(points)
+        for j in eachindex(points)
+            gaussians[j] = _fisher_gaussian(points[i], points[j], denominator)
+        end
+        a, b = 0.0, 0.0
+        for j in 1:split
+            a += gaussians[ids[j]]
+        end
+        for j in (split + 1):length(ids)
+            b += gaussians[ids[j]]
+        end
+        left[i], right[i] = a, b
+    end
+    return left[ids], right[ids]
+end
+
+# A squared distance divided by the denominator of at least 746 evaluates
+# to zero in Float64 exp. Use the actual first-coordinate difference as a
+# lower bound to narrow the search, then traverse results in original order.
+function _fisher_local(support, split, denominator, axis)
+    n = length(support)
+    order = sortperm(support; by=point -> point[axis])
+    coordinates = [support[j][axis] for j in order]
+    values = Vector{Float64}(undef, n)
+    active = zeros(UInt64, cld(n, 64))
+    left = similar(values)
+    right = similar(values)
+    outside(a, b) = b > a && (b - a)^2 / denominator >= 746.0
+    @inbounds for i in eachindex(support)
+        x = support[i]
+        coordinate = x[axis]
+        lo = searchsortedfirst(coordinates, coordinate; lt=outside)
+        hi = searchsortedlast(coordinates, coordinate; lt=outside)
+        fill!(active, 0)
+        for j in lo:hi
+            original = order[j]
+            value = _fisher_gaussian(x, support[original], denominator)
+            if !iszero(value)
+                values[original] = value
+                active[((original - 1) >>> 6) + 1] |= UInt64(1) << ((original - 1) & 63)
+            end
+        end
+        a, b = 0.0, 0.0
+        for block in eachindex(active)
+            mask = active[block]
+            while !iszero(mask)
+                original = 64(block - 1) + trailing_zeros(mask) + 1
+                if original <= split
+                    a += values[original]
+                else
+                    b += values[original]
+                end
+                mask &= mask - 1
+            end
+        end
+        left[i], right[i] = a, b
+    end
+    return left, right
+end
+
+function _fisher_measures(aug_l, aug_r, support, sigma)
+    denominator = 2 * sigma^2
+    if eltype(support) !== NTuple{2,Float64} || length(support) < 256 ||
+            !(0 < denominator < Inf) || !all(x -> isfinite(x[1]) && isfinite(x[2]), support)
+        return _smoothed_measure(aug_l, support, sigma), _smoothed_measure(aug_r, support, sigma)
+    end
+    split = length(aug_l)
+    points, ids = _fisher_unique_support(support)
+    left, right = if length(points) <= 3length(support) ÷ 4
+        _fisher_repeated(points, ids, split, denominator)
+    else
+        lo_b, hi_b = extrema(first, support)
+        lo_d, hi_d = extrema(last, support)
+        birth_span, death_span = hi_b - lo_b, hi_d - lo_d
+        span = max(birth_span, death_span)
+        cutoff = sqrt(746.0 * denominator)
+        if span >= 8cutoff
+            axis = birth_span >= death_span ? 1 : 2
+            _fisher_local(support, split, denominator, axis)
+        else
+            _fisher_triangle(support, split, denominator)
+        end
+    end
+    return _normalize_measure!(left), _normalize_measure!(right)
 end
 
 # Diagonal projection of `(b, d)`: the closest point on the diagonal, i.e. the midlife point.
@@ -229,8 +383,7 @@ function (k::PersistenceFisherKernel)(left, right)
 
     support = vcat(aug_l, aug_r)
 
-    ρ_l = _smoothed_measure(aug_l, support, k.sigma)
-    ρ_r = _smoothed_measure(aug_r, support, k.sigma)
+    ρ_l, ρ_r = _fisher_measures(aug_l, aug_r, support, k.sigma)
 
     inner = 0.0
     for i in eachindex(ρ_l)

@@ -81,3 +81,19 @@ end
     @test all(iszero, image_2(diagram_3))
     @test all(iszero, image_3(diagram_3))
 end
+
+@testset "Built-in Gaussian image agrees with the generic distribution" begin
+    diagram = PersistenceDiagram([(1.0, 2.0), (1.0, 2.0), (-0.0, 3.0),
+        (16.0, 80.0), (63.0, 101.0), (-200.0, -199.0), (12.0, Inf)])
+    for sigma in (0.125, 4.0, Inf, floatmin(Float64))
+        image = PersistenceImage((0.0, 96.0), (-8.0, 64.0); size=(23, 21), sigma)
+        reference = PersistenceImage(image.ys, image.xs;
+            distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
+        @test isequal(image(diagram), reference(diagram))
+    end
+    image = PersistenceImage((0.0, 96.0), (-8.0, 64.0); size=(23, 21), sigma=0.125,
+        weight=(b, p) -> b < 0.0 ? Inf : -p)
+    reference = PersistenceImage(image.ys, image.xs;
+        distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
+    @test isequal(image(diagram), reference(diagram))
+end

@@ -213,6 +213,12 @@ end
 function (pi::PersistenceImage)(diagram::PersistenceDiagram)
     n = length(pi.ys) - 1
     m = length(pi.xs) - 1
+    if pi.distribution isa Binormal && n >= 4 && m >= 4
+        inverse_variance = 1 / abs2(pi.distribution.sigma)
+        if 0 < inverse_variance < Inf
+            return _binormal_image(pi, diagram, n, m, inverse_variance)
+        end
+    end
     result = zeros(n, m)
     distribution_buffer = zeros(n + 1, m + 1)
 
@@ -227,13 +233,58 @@ function (pi::PersistenceImage)(diagram::PersistenceDiagram)
             distribution_buffer[i, j] = w * pi.distribution(x - b, y - p) * 0.25
         end
 
-        for j in 1:m, i in 1:n
-            result[i, j] +=
-                distribution_buffer[i, j] +
-                distribution_buffer[i + 1, j] +
-                distribution_buffer[i, j + 1] +
-                distribution_buffer[i + 1, j + 1]
+        _add_image_vertices!(result, distribution_buffer, 1:n, 1:m)
+    end
+    return result
+end
+
+function _add_image_vertices!(result, vertices, rows, columns)
+    @inbounds for j in columns, i in rows
+        result[i, j] += vertices[i, j] + vertices[i + 1, j] +
+            vertices[i, j + 1] + vertices[i + 1, j + 1]
+    end
+    return nothing
+end
+
+# The pixel depends on both bounding vertices on each axis. A vertex with
+# a one-coordinate exponent of at least 746 already rounds to zero.
+function _image_pixel_window(squares, inverse_variance)
+    possible(square) = square * 0.5 * inverse_variance < 746.0
+    lo = findfirst(possible, squares)
+    isnothing(lo) && return 1:0
+    hi = findlast(possible, squares)
+    return max(1, lo - 1):min(length(squares) - 1, hi)
+end
+
+function _binormal_image(pi, diagram, n, m, inverse_variance)
+    rows, columns = 1:n, 1:m
+    result = zeros(n, m)
+    vertices = Matrix{Float64}(undef, n + 1, m + 1)
+    x_squares, y_squares = Vector{Float64}(undef, m + 1), Vector{Float64}(undef, n + 1)
+    normalization = inv2π * inverse_variance
+    largest_span = max(last(pi.xs) - first(pi.xs), last(pi.ys) - first(pi.ys))
+    cutoff = sqrt(1492 / inverse_variance)
+    use_windows = largest_span >= 2cutoff && all(isfinite, pi.xs) && all(isfinite, pi.ys)
+    @inbounds for interval in Iterators.filter(isfinite, diagram)
+        b, p = birth(interval), persistence(interval)
+        w = pi.weight(b, p)
+        for j in eachindex(x_squares)
+            x_squares[j] = abs2(pi.xs[j] - b)
         end
+        for i in eachindex(y_squares)
+            y_squares[i] = abs2(pi.ys[i] - p)
+        end
+        r, c = rows, columns
+        if use_windows && w isa Float64 && isfinite(w) && isfinite(b) && isfinite(p)
+            r = _image_pixel_window(y_squares, inverse_variance)
+            c = _image_pixel_window(x_squares, inverse_variance)
+            (isempty(r) || isempty(c)) && continue
+        end
+        for j in first(c):(last(c) + 1), i in first(r):(last(r) + 1)
+            exponent = -(x_squares[j] + y_squares[i]) * 0.5 * inverse_variance
+            vertices[i, j] = w * (normalization * exp(exponent)) * 0.25
+        end
+        _add_image_vertices!(result, vertices, r, c)
     end
     return result
 end

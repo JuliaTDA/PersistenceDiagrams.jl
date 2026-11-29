@@ -198,6 +198,24 @@ end
     end
 end
 
+@testset "Fisher density reuse preserves ordered sums" begin
+    PD = TDAPersistenceDiagrams
+    pairs = [(0.125i, 0.125i + 0.25 + (i % 3) / 9) for i in -80:80]
+    dense = vcat(pairs, PD._diagonal_projection.(reverse(pairs)))
+    tied = repeat([(-0.0, 1.0), (0.0, 1.0), (1.0, 2.0)], 108)
+    nonfinite = copy(dense)
+    nonfinite[1] = (NaN, 2.0)
+    for (support, sigma) in ((dense, 1.5), (dense, 0.002), (tied, 1.5),
+            (dense, floatmin(Float64)), (nonfinite, 1.5))
+        split = length(support) ÷ 2
+        left, right = support[1:split], support[(split + 1):end]
+        measures = PD._fisher_measures(left, right, support, sigma)
+        reference = (PD._smoothed_measure(left, support, sigma),
+            PD._smoothed_measure(right, support, sigma))
+        @test isequal(measures, reference)
+    end
+end
+
 @testset "kernel_matrix" begin
     diagrams = [
         PersistenceDiagram([(1.0, 2.0)]),
