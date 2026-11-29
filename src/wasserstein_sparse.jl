@@ -137,12 +137,66 @@ end
     return first
 end
 
+const _WASSERSTEIN_WEIGHT_BINS = 16
+
+@inline function _wasserstein_weight_bin(weight, scale)
+    isfinite(scale) || return 1
+    return max(1, _WASSERSTEIN_WEIGHT_BINS - unsafe_trunc(Int, weight * scale))
+end
+
+function _bin_wasserstein_rows!(offsets, targets, weights)
+    n = length(offsets) - 1
+    bins = _WASSERSTEIN_WEIGHT_BINS
+    boundaries = Vector{Int}(undef, n * bins + 1)
+    minima = fill(Inf, n * bins)
+    cursor = Vector{Int}(undef, bins)
+    largest = maximum(i -> offsets[i + 1] - offsets[i], 1:n)
+    target_row = Vector{Int32}(undef, largest)
+    weight_row = Vector{Float64}(undef, largest)
+    @inbounds for i in 1:n
+        start = offsets[i]
+        stop = offsets[i + 1] - 1
+        block = bins * (i - 1)
+        floor_weight = minimum(@view(weights[start:stop]); init=0.0)
+        scale = isfinite(floor_weight) ? (bins - 1.0) / floor_weight : NaN
+        fill!(cursor, 0)
+        for edge in start:stop
+            weight = weights[edge]
+            bin = _wasserstein_weight_bin(weight, scale)
+            cursor[bin] += 1
+            minima[block + bin] = min(minima[block + bin], weight)
+        end
+        pos = 1
+        for bin in 1:bins
+            count = cursor[bin]
+            boundaries[block + bin] = start + pos - 1
+            cursor[bin] = pos
+            pos += count
+        end
+        for edge in start:stop
+            weight = weights[edge]
+            bin = _wasserstein_weight_bin(weight, scale)
+            dest = cursor[bin]
+            target_row[dest] = targets[edge]
+            weight_row[dest] = weight
+            cursor[bin] += 1
+        end
+        len = stop - start + 1
+        copyto!(targets, start, target_row, 1, len)
+        copyto!(weights, start, weight_row, 1, len)
+    end
+    boundaries[end] = length(targets) + 1
+    return boundaries, minima
+end
+
 # All diagonal costs are charged initially. A real edge refunds the sum of
 # the two diagonal costs and charges the pair cost. Every row also has a
 # private, zero-cost deletion edge. Free columns and deletion edges end an
 # augmenting path, so only occupied real columns need heap entries.
-function _sparse_shortest_assignment(offsets, targets, weights, m)
-    n = length(offsets) - 1
+function _sparse_shortest_assignment(offsets, targets, weights, m, minima=nothing)
+    bins = isnothing(minima) ? 1 : _WASSERSTEIN_WEIGHT_BINS
+    n = (length(offsets) - 1) ÷ bins
+    highest_dual = 0.0
     row_dual, col_dual = zeros(n), zeros(m)
     row_match, col_match = zeros(Int, n), zeros(Int, m)
     predecessor = Vector{Int}(undef, m)
@@ -159,23 +213,31 @@ function _sparse_shortest_assignment(offsets, targets, weights, m)
             if base < terminal
                 terminal, sink, drop_row = base, 0, i
             end
-            for edge in offsets[i]:(offsets[i + 1] - 1)
-                j = Int(targets[edge])
-                value = base + weights[edge] - col_dual[j]
-                value < terminal || continue
-                if iszero(col_match[j])
-                    terminal, sink = value, j
-                    predecessor[j] = i
-                elseif seen[j] != root
-                    seen[j] = root
-                    predecessor[j] = i
-                    distance[j] = value
-                    pending += 1
-                    _assignment_heap_update!(heap, positions, distance, j, pending)
-                elseif positions[j] > 0 && value < distance[j]
-                    predecessor[j] = i
-                    distance[j] = value
-                    _assignment_heap_update!(heap, positions, distance, j, positions[j])
+            first_bin = bins * (i - 1) + 1
+            for bin in first_bin:(first_bin + bins - 1)
+                # Use the same arithmetic as a relaxation. The bound tracks
+                # increases in column potentials, including roundoff changes.
+                if !isnothing(minima) && base + minima[bin] - highest_dual >= terminal
+                    continue
+                end
+                for edge in offsets[bin]:(offsets[bin + 1] - 1)
+                    j = Int(targets[edge])
+                    value = base + weights[edge] - col_dual[j]
+                    value < terminal || continue
+                    if iszero(col_match[j])
+                        terminal, sink = value, j
+                        predecessor[j] = i
+                    elseif seen[j] != root
+                        seen[j] = root
+                        predecessor[j] = i
+                        distance[j] = value
+                        pending += 1
+                        _assignment_heap_update!(heap, positions, distance, j, pending)
+                    elseif positions[j] > 0 && value < distance[j]
+                        predecessor[j] = i
+                        distance[j] = value
+                        _assignment_heap_update!(heap, positions, distance, j, positions[j])
+                    end
                 end
             end
             (iszero(pending) || terminal <= distance[heap[1]]) && break
@@ -191,6 +253,9 @@ function _sparse_shortest_assignment(offsets, targets, weights, m)
             delta = terminal - distance[j]
             row_dual[col_match[j]] += delta
             col_dual[j] -= delta
+            if !isnothing(minima)
+                highest_dual = max(highest_dual, col_dual[j])
+            end
         end
         j = sink
         if iszero(j)
@@ -221,7 +286,13 @@ function _sparse_wasserstein_matches(rows, cols, w)
     graph = _sparse_wasserstein_graph(rows, cols, power, n * m ÷ 4)
     isnothing(graph) && return nothing
     offsets, targets, weights, order = graph
-    assignment = _sparse_shortest_assignment(offsets, targets, weights, m)
+    # The extra pass pays off when augmenting paths have many candidate edges.
+    assignment = if n >= 1024 && length(weights) >= 64n
+        bins, minima = _bin_wasserstein_rows!(offsets, targets, weights)
+        _sparse_shortest_assignment(bins, targets, weights, m, minima)
+    else
+        _sparse_shortest_assignment(offsets, targets, weights, m)
+    end
     @inbounds for i in eachindex(assignment)
         j = assignment[i]
         iszero(j) || (assignment[i] = order[j])

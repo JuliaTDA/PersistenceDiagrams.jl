@@ -200,6 +200,19 @@ end
     @test first(result.matching) == (1 => length(right) + 1)
 end
 
+@testset "Binned sparse Wasserstein assignment" begin
+    PD = TDAPersistenceDiagrams
+    tiny = nextfloat(0.0)
+    for (offsets, targets, weights, expected, columns) in (
+        ([1, 4, 6, 6, 8, 9], Int32[1, 2, 3, 1, 2, 2, 3, 1],
+            [-5.0, -5.0, -4.0, -8.0, -7.0, -7.0, -9.0, -tiny], [2, 1, 0, 3, 0], 3),
+        ([1, 3, 5], Int32[1, 2, 1, 2], [-tiny, -2tiny, -3tiny, -tiny], [2, 1], 2),
+    )
+        bins, minima = PD._bin_wasserstein_rows!(offsets, targets, weights)
+        @test PD._sparse_shortest_assignment(bins, targets, weights, columns, minima) == expected
+    end
+end
+
 @testset "Sparse Wasserstein matching" begin
     PD = TDAPersistenceDiagrams
     # A later row can take an occupied column and move its owner to the diagonal.
