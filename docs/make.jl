@@ -1,17 +1,21 @@
 @info "build started."
 using Documenter
 using TDAPersistenceDiagrams
+ENV["GKSwstype"] = "100"
 
 makedocs(;
+    root=@__DIR__,
     sitename="TDAPersistenceDiagrams.jl",
     format=Documenter.HTML(
         # Use clean URLs, unless built as a "local" build;
         ;
         prettyurls=!("local" in ARGS),
         assets=["assets/favicon.ico"],
+        edit_link="master",
     ),
     pages=[
         "Home" => "index.md",
+        "Where does a disappearing loop go?" => "compare_shapes.md",
         "Basics" => "basics.md",
         "Distances and Matchings" => "distances.md",
         "Kernels" => "kernels.md",
