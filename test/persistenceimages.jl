@@ -97,3 +97,18 @@ end
         distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
     @test isequal(image(diagram), reference(diagram))
 end
+
+@testset "An image weight can update a grid during evaluation" begin
+    function mutable_grid_image(distribution)
+        ys = collect(0.0:8.0:256.0)
+        weight(_, _) = (ys[end] = NaN; 1.0)
+        return PersistenceImage(ys, copy(ys); distribution, weight)
+    end
+    density = TDAPersistenceDiagrams.Binormal(0.125)
+    image = mutable_grid_image(density)
+    reference = mutable_grid_image((x, y) -> density(x, y))
+    diagram = PersistenceDiagram([(16.0, 32.0), (16.0, 32.0)])
+    result = image(diagram)
+    @test isequal(result, reference(diagram))
+    @test count(isnan, result) == 32
+end

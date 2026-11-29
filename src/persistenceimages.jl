@@ -210,10 +210,14 @@ function Base.show(io::IO, ::MIME"text/plain", pi::PersistenceImage)
     return print(io, ")")
 end
 
+const _GaussianImageAxis = Union{Vector{Float64},Base.StepRangeLen{Float64},LinRange{Float64}}
+
 function (pi::PersistenceImage)(diagram::PersistenceDiagram)
     n = length(pi.ys) - 1
     m = length(pi.xs) - 1
-    if pi.distribution isa Binormal && n >= 4 && m >= 4
+    # User-defined weights or axes can have side effects during evaluation.
+    if pi.distribution isa Binormal && pi.weight isa DefaultWeightingFunction &&
+            pi.xs isa _GaussianImageAxis && pi.ys isa _GaussianImageAxis && n >= 4 && m >= 4
         inverse_variance = 1 / abs2(pi.distribution.sigma)
         if 0 < inverse_variance < Inf
             return _binormal_image(pi, diagram, n, m, inverse_variance)
