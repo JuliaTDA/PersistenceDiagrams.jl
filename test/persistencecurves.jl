@@ -61,6 +61,27 @@ end
         @test bc_3(diagram) == [1, 1, 2.5, 3, 3, 2, 2, 1.5, 1.0, 1.0]
     end
 
+    @testset "Endpoint counts preserve the generic curve" begin
+        unit(_...) = 1.0
+        bars = [(0.5i, 0.5i + 1.0) for i in -33:33]
+        append!(bars, [(-Inf, Inf), (-Inf, -0.0), (+0.0, Inf),
+            (-0.0, +0.0), (1.0, -1.0), (NaN, 2.0), (3.0, NaN)])
+        diagram = PersistenceDiagram(reverse(bars))
+        for integrate in (false, true), (start, stop) in ((-16.0, 16.0), (0.0, 15.0),
+                (6.0, 6.0), (15.0, -15.0))
+            reference = PersistenceCurve(unit, sum, start, stop;
+                length=64, integrate, normalize=true)
+            curve = BettiCurve(start, stop; length=64, integrate, normalize=true)
+            @test isequal(curve(diagram), reference(diagram))
+        end
+
+        # Many sampled timestamps can round to the same Float64 value.
+        start = 0x1p52
+        diagram = PersistenceDiagram(fill((start + 1, start + 3), 96))
+        reference = PersistenceCurve(unit, sum, start, start + 4; length=128, integrate=false)
+        @test BettiCurve(start, start + 4; length=128, integrate=false)(diagram) == reference(diagram)
+    end
+
     @testset "With learned parameters" begin
         diagram_1 = PersistenceDiagram([(0, 1), (0.5, 1), (0.5, 0.6), (1, 1.5), (0.5, Inf)])
         diagram_2 = PersistenceDiagram([(2, Inf)])
@@ -103,6 +124,20 @@ end
         end
 
         @test sprint(show, scapes) == "Landscapes(4, 0.0, 12.0; length=12)"
+    end
+
+    @testset "Shared landscapes preserve the individual ranks" begin
+        bars = [(0.25i, 0.25i + (i % 4) + 1.5) for i in -40:40]
+        append!(bars, [(1.0, Inf), (-Inf, 4.0), (-0.0, 0.0), (2.0, 1.0), (NaN, 5.0)])
+        large_diagram = PersistenceDiagram(reverse(bars))
+        for (start, stop) in ((-8.0, 8.0), (4.0, 4.0), (8.0, -8.0))
+            scapes = Landscapes(8, start, stop; length=64)
+            @test isequal(scapes(large_diagram), hcat([layer(large_diagram) for layer in scapes.landscapes]...))
+        end
+        scapes = Landscapes(8, -8.0, 8.0; length=64)
+        scapes.landscapes[2] = Landscape(10, -4.0, 8.0; length=64)
+        @test isequal(scapes(large_diagram), hcat([layer(large_diagram) for layer in scapes.landscapes]...))
+        @test Landscapes(1, -8.0, 8.0; length=64)(large_diagram) == Landscape(1, -8.0, 8.0; length=64)(large_diagram)
     end
 
     @testset "a silhuette is equivalent to the sum of landscapes" begin

@@ -156,7 +156,7 @@ function _value_at!(buffer, diagram, fun, stat, time)
             if isfinite(val)
                 push!(buffer, val)
             else
-                @warn "Skipping infinite intervals" maxlog = 1
+                _warn_nonfinite_curve_value()
             end
         end
     end
@@ -166,6 +166,8 @@ function _value_at!(buffer, diagram, fun, stat, time)
         return stat(buffer)
     end
 end
+
+_warn_nonfinite_curve_value() = @warn "Skipping infinite intervals" maxlog = 1
 
 function (curve::PersistenceCurve)(diagram)
     result = curve.integrate ? _integrate(curve, diagram) : _sample(curve, diagram)
@@ -185,25 +187,28 @@ function _sample(curve, diagram)
 end
 
 function _integrate(curve, diagram)
-    # The idea here is that short intervals that evaluate to zero on all points should still
-    # contribute something. This is done by moving to the right on each event (time point or
-    # birth/death), and then summing the chunks of each interval.
-
     ts = unique!(sort!(collect(Iterators.flatten(diagram)); rev=true))
-    pushfirst!(ts, Inf)
     buffer = Float64[]
+    return _integrate_values(curve, ts) do time
+        _value_at!(buffer, diagram, curve.fun, curve.stat, time)
+    end
+end
+
+function _integrate_values(value_at::F, curve, ts) where {F}
+    # Integrate short intervals as well by splitting bins at every event.
+    pushfirst!(ts, Inf)
     lo_exact = curve.start
     hi_exact = curve.start + curve.step
     return map(1:(curve.length)) do i
         lo, hi = Float64(lo_exact), Float64(hi_exact)
         t1, t2 = lo, min(hi, last(ts))
         δ = (t2 - t1) / (hi - lo)
-        result = _value_at!(buffer, diagram, curve.fun, curve.stat, (t1 + t2) / 2) * δ
+        result = value_at((t1 + t2) / 2) * δ
         while !isempty(ts) && last(ts) < Float64(hi)
             t1 = pop!(ts)
             t2 = min(last(ts), Float64(hi))
             δ = (t2 - t1) / (hi - lo)
-            result += _value_at!(buffer, diagram, curve.fun, curve.stat, (t1 + t2) / 2) * δ
+            result += value_at((t1 + t2) / 2) * δ
         end
         lo_exact += curve.step
         hi_exact += curve.step
@@ -229,6 +234,99 @@ function BettiCurve(args...; kwargs...)
     return PersistenceCurve(always_one, sum, args...; kwargs...)
 end
 always_one(_...) = 1.0
+
+const _BettiCurve = PersistenceCurve{typeof(always_one),typeof(sum)}
+
+@inline function _curve_grid_index(grid, endpoint, scale)
+    endpoint <= first(grid) && return 1
+    n = length(grid)
+    endpoint > last(grid) && return n + 1
+    if isfinite(scale) && scale > 0.0
+        # Estimate the bin, then check both real grid boundaries. Rounding
+        # can create repeated grid values or move an endpoint into a neighbor.
+        i = 1 + trunc(Int, clamp((endpoint - first(grid)) * scale, 0.0, n - 1))
+        @inbounds begin
+            if grid[i] < endpoint
+                i += 1
+                grid[i] >= endpoint && return i
+            elseif i == 1 || grid[i - 1] < endpoint
+                return i
+            end
+        end
+    end
+    return searchsortedfirst(grid, endpoint; lt=<)
+end
+
+function _sample(curve::_BettiCurve, diagram::PersistenceDiagram)
+    if length(diagram) < 64 || curve.length < 32
+        return invoke(_sample, Tuple{Any,Any}, curve, diagram)
+    end
+    grid = [_time_at(curve, i) for i in 1:curve.length]
+    if any(isnan, grid) || !issorted(grid; lt=<)
+        return invoke(_sample, Tuple{Any,Any}, curve, diagram)
+    end
+
+    # An interval contributes to consecutive samples from its first included
+    # birth up to its first excluded death. Compare the actual grid values.
+    delta = zeros(Float64, curve.length + 1)
+    scale = (length(grid) - 1) / (last(grid) - first(grid))
+    @inbounds for interval in diagram
+        b, d = birth(interval), death(interval)
+        b < d || continue
+        delta[_curve_grid_index(grid, b, scale)] += 1
+        delta[_curve_grid_index(grid, d, scale)] -= 1
+    end
+    pop!(delta)
+    return cumsum!(delta, delta)
+end
+
+mutable struct _BettiCounts
+    births::Vector{Float64}
+    deaths::Vector{Float64}
+    started::Int
+    ended::Int
+    previous::Float64
+end
+
+function (counts::_BettiCounts)(time)
+    isnan(time) && return 0.0
+    starts, stops = counts.births, counts.deaths
+    b, d = counts.started, counts.ended
+    if time < counts.previous
+        # The first integration bin can revisit breakpoints before its start.
+        b = searchsortedlast(starts, time; lt=<)
+        d = searchsortedlast(stops, time; lt=<)
+    else
+        @inbounds while b < length(starts) && starts[b + 1] <= time
+            b += 1
+        end
+        @inbounds while d < length(stops) && stops[d + 1] <= time
+            d += 1
+        end
+    end
+    counts.started, counts.ended, counts.previous = b, d, time
+    return Float64(b - d)
+end
+
+function _integrate(curve::_BettiCurve, diagram::PersistenceDiagram)
+    n = length(diagram)
+    n < 16 && return invoke(_integrate, Tuple{Any,Any}, curve, diagram)
+    events = Vector{Float64}(undef, 2n)
+    starts, stops = Float64[], Float64[]
+    sizehint!(starts, n)
+    sizehint!(stops, n)
+    @inbounds for (i, interval) in enumerate(diagram)
+        b, d = birth(interval), death(interval)
+        events[2i - 1], events[2i] = b, d
+        if b < d
+            push!(starts, b)
+            push!(stops, d)
+        end
+    end
+    counts = _BettiCounts(sort!(starts), sort!(stops), 0, 0, -Inf)
+    ts = unique!(sort!(events; rev=true))
+    return _integrate_values(counts, curve, ts)
+end
 
 """
     Life
@@ -503,6 +601,50 @@ end
 
 function (ls::Landscapes)(diagram)
     return mapreduce(l -> l(diagram), hcat, ls.landscapes)
+end
+
+function (ls::Landscapes)(diagram::PersistenceDiagram)
+    n = length(ls.landscapes)
+    if n < 2 || n > 32 || length(diagram) < 64
+        return invoke(ls, Tuple{Any}, diagram)
+    end
+    curve = first(ls.landscapes)
+    # The landscapes vector can be edited. Only share a grid and ranking
+    # for the same consecutive ranks with the same sampling parameters.
+    shared = all(enumerate(ls.landscapes)) do (k, layer)
+        return layer.stat.k == k && !layer.integrate && !layer.normalize &&
+            layer.length == curve.length && layer.start === curve.start && layer.step === curve.step
+    end
+    (!shared || curve.length < 1) && return invoke(ls, Tuple{Any}, diagram)
+    grid = [_time_at(curve, i) for i in 1:curve.length]
+    if any(isnan, grid) || !issorted(grid; lt=<)
+        return invoke(ls, Tuple{Any}, diagram)
+    end
+    scale = (length(grid) - 1) / (last(grid) - first(grid))
+    result = zeros(curve.length, n)
+    @inbounds for interval in diagram
+        b, d = birth(interval), death(interval)
+        b < d || continue
+        lo = _curve_grid_index(grid, b, scale)
+        hi = _curve_grid_index(grid, d, scale)
+        # Only the samples inside this interval can have a nonzero height.
+        for i in lo:(hi - 1)
+            t = grid[i]
+            height = max(min(t - b, d - t), 0.0)
+            if !isfinite(height)
+                _warn_nonfinite_curve_value()
+                continue
+            end
+            height > result[i, n] || continue
+            k = n
+            while k > 1 && height > result[i, k - 1]
+                result[i, k] = result[i, k - 1]
+                k -= 1
+            end
+            result[i, k] = height
+        end
+    end
+    return result
 end
 
 """
