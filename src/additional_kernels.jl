@@ -101,3 +101,39 @@ function (k::PersistenceWeightedGaussianKernel)(left, right)
     squared = max(0.0, _pw_inner(k, left, left) + _pw_inner(k, right, right) - 2cross)
     return exp(-squared / (2k.bandwidth^2))
 end
+
+function _pw_prepared_inner(left, right, denominator)
+    value = 0.0
+    for (xb, xd, wx) in left, (yb, yd, wy) in right
+        value += wx * wy * exp(-((xb - yb)^2 + (xd - yd)^2) / denominator)
+    end
+    return value
+end
+
+function kernel_matrix(k::PersistenceWeightedGaussianKernel{Nothing}, diagrams;
+        symmetric=true, threaded::Bool=false)
+    diagrams = collect(diagrams)
+    if length(diagrams) < 2 || !all(d -> d isa PersistenceDiagram, diagrams)
+        return _kernel_matrix(k, diagrams, symmetric, threaded)
+    end
+
+    # Cache plain coordinates and weights without retaining interval metadata.
+    points = [[(birth(x), death(x), _pw_weight(k, x)) for x in diagram if isfinite(x)]
+              for diagram in diagrams]
+    denominator = 2 * k.sigma^2
+    bandwidth = k.bandwidth
+    if isnothing(bandwidth)
+        inner(left, right) = _pw_prepared_inner(left, right, denominator)
+        return _kernel_matrix(inner, points, symmetric, threaded)
+    end
+
+    prepared = [(; points=p, self=_pw_prepared_inner(p, p, denominator)) for p in points]
+    outer_denominator = 2 * bandwidth^2
+    function outer(left, right)
+        cross = left.points === right.points ? left.self :
+            _pw_prepared_inner(left.points, right.points, denominator)
+        squared = max(0.0, left.self + right.self - 2cross)
+        return exp(-squared / outer_denominator)
+    end
+    return _kernel_matrix(outer, prepared, symmetric, threaded)
+end

@@ -260,6 +260,10 @@ For `SlicedWassersteinKernel`, sorted diagram and diagonal projections are
 cached when their combined Float64 payload fits `projection_cache_bytes`
 (default 32 MiB). Set this limit to zero to use pairwise projection and sorting.
 
+For `PersistenceWeightedGaussianKernel` with the default weight, coordinates
+and weights are prepared once per diagram. With a bandwidth, the squared
+embedding norms are also computed once per diagram.
+
 # Example
 
 ```jldoctest

@@ -42,6 +42,33 @@ using TDAPersistenceDiagrams: AbstractPersistenceKernel
     end
 end
 
+@testset "Prepared persistence-weighted Gaussian Gram matrices" begin
+    diagrams = [PersistenceDiagram([(0.0, Inf)]), PersistenceDiagram(PersistenceInterval[]),
+        PersistenceDiagram([(0.0, 0.0), (0.0, 1.0), (0.0, 1.0)]),
+        PersistenceDiagram([(-2.0, 1.0), (3.0, 4.0)]),
+        PersistenceDiagram([(0.1, 0.9), (2.0, 5.0), (1.0, 1.0)])]
+    for bandwidth in (nothing, 2.5), symmetric in (false, true), threaded in (false, true)
+        kernel = PersistenceWeightedGaussianKernel(; sigma=0.75, C=2.0, power=2.5, bandwidth)
+        result = kernel_matrix(kernel, diagrams; symmetric, threaded)
+        @test result isa (symmetric ? Symmetric : Matrix{Float64})
+        expected = [symmetric && i > j ? kernel(right, left) : kernel(left, right)
+                    for (i, left) in enumerate(diagrams), (j, right) in enumerate(diagrams)]
+        @test isequal(Matrix(result), expected)
+    end
+    underflow_sigma = PersistenceWeightedGaussianKernel(; sigma=floatmin(Float64), bandwidth=1.0)
+    @test isequal(kernel_matrix(underflow_sigma, diagrams; symmetric=false),
+                  [underflow_sigma(left, right) for left in diagrams, right in diagrams])
+    kernel = PersistenceWeightedGaussianKernel()
+    invalid = PersistenceDiagram([(1.0, 0.5)])
+    @test_throws ArgumentError kernel_matrix(kernel, [first(diagrams), invalid])
+
+    calls = Ref(0)
+    custom = PersistenceWeightedGaussianKernel(; weight=x -> (calls[] += 1; persistence(x)))
+    point = PersistenceDiagram([(0.0, 2.0)])
+    @test kernel_matrix(custom, [point, point]) == fill(4.0, 2, 2)
+    @test calls[] == 6
+end
+
 @testset "SlicedWassersteinKernel" begin
     diag1 = PersistenceDiagram([(1, 2), (5, 8)])
     diag2 = PersistenceDiagram([(1, 2), (3, 4), (5, 10)])
