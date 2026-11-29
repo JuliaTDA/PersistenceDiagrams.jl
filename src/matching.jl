@@ -412,14 +412,44 @@ function _bottleneck_ranges!(source::_BottleneckSide, target::_BottleneckSide, r
     return nothing
 end
 
-# A point farther than the radius from the diagonal must be matched.
-# First cover the required left points. Then cover the required right
-# points using alternating paths that may expose an optional right point
-# while keeping the matched left points covered.
-function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, radius, exchange)
+# When an augmenting search fails, its unmatched root and all reachable
+# source points are required. Their neighbors are matched within this set,
+# so there is one more required source point than available neighbors.
+# The obstruction persists until one of these points becomes optional or
+# gains a new edge. The nearest excluded first coordinates give a safe
+# bound for the edges outside the two-pointer ranges.
+function _bottleneck_next_radius(source, target, root, count)
+    next_radius = Inf
+    @inbounds for k in 1:count
+        i = source.queue[k]
+        x, y, diagonal = source.points[i]
+        next_radius = min(next_radius, diagonal)
+        neighbors = source.ranges[i]
+        if first(neighbors) > 1
+            next_radius = min(next_radius, x - first(target.points[first(neighbors) - 1]))
+        end
+        if last(neighbors) < length(target.points)
+            next_radius = min(next_radius, first(target.points[last(neighbors) + 1]) - x)
+        end
+        for j in neighbors
+            target.visited[j] == root && continue
+            next_radius = min(next_radius, abs(y - target.points[j][2]))
+        end
+    end
+    return next_radius
+end
+
+# Cover the required source points. A path may expose an optional source
+# point, while every target it visits remains matched after augmentation.
+# Return zero on success or a lower bound for the next feasible radius.
+function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, radius)
+    first_root = findfirst(eachindex(source.points)) do i
+        @inbounds return iszero(source.matches[i]) && last(source.points[i]) > radius
+    end
+    isnothing(first_root) && return 0.0
     _bottleneck_ranges!(source, target, radius)
     fill!(target.visited, 0)
-    @inbounds for root in eachindex(source.points)
+    @inbounds for root in first_root:length(source.points)
         (!iszero(source.matches[root]) || last(source.points[root]) <= radius) && continue
         source.queue[1] = root
         head, tail = 1, 1
@@ -434,7 +464,7 @@ function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, ra
                 target.visited[j] = root
                 target.parents[j] = i
                 mate = target.matches[j]
-                if iszero(mate) || (exchange && last(source.points[mate]) <= radius)
+                if iszero(mate) || last(source.points[mate]) <= radius
                     iszero(mate) || (source.matches[mate] = 0)
                     endpoint = j
                     break
@@ -443,7 +473,7 @@ function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, ra
                 source.queue[tail] = mate
             end
         end
-        iszero(endpoint) && return false
+        iszero(endpoint) && return _bottleneck_next_radius(source, target, root, tail)
         while !iszero(endpoint)
             i = target.parents[endpoint]
             old = source.matches[i]
@@ -452,14 +482,75 @@ function _bottleneck_cover!(source::_BottleneckSide, target::_BottleneckSide, ra
             endpoint = old
         end
     end
-    return true
+    return 0.0
 end
 
-function _bottleneck_feasible!(left, right, radius)
-    fill!(left.matches, 0)
-    fill!(right.matches, 0)
-    return _bottleneck_cover!(left, right, radius, false) &&
-        _bottleneck_cover!(right, left, radius, true)
+@inline function _bottleneck_pair_radius(a, b)
+    return max(abs(a[1] - b[1]), abs(a[2] - b[2]))
+end
+
+function _bottleneck_keep_pairs!(left, right, radius)
+    @inbounds for i in eachindex(left.matches)
+        j = left.matches[i]
+        iszero(j) && continue
+        if _bottleneck_pair_radius(left.points[i], right.points[j]) > radius
+            left.matches[i] = 0
+            right.matches[j] = 0
+        end
+    end
+    return nothing
+end
+
+function _bottleneck_probe!(left, right, radius)
+    next_radius = _bottleneck_cover!(left, right, radius)
+    return iszero(next_radius) ? _bottleneck_cover!(right, left, radius) : next_radius
+end
+
+function _bottleneck_matching_radius(left, right, essential)
+    radius = essential
+    @inbounds for i in eachindex(left.points)
+        j = left.matches[i]
+        a = left.points[i]
+        cost = iszero(j) ? last(a) : _bottleneck_pair_radius(a, right.points[j])
+        radius = max(radius, cost)
+    end
+    @inbounds for j in eachindex(right.points)
+        iszero(right.matches[j]) && (radius = max(radius, last(right.points[j])))
+    end
+    return radius
+end
+
+function _bottleneck_geometric!(left, right, essential, upper, with_matching)
+    lower = _bottleneck_probe!(left, right, essential)
+    iszero(lower) && return essential
+    previous = essential
+    success = false
+    while lower < upper
+        # Bisect widely separated exponents and the final few ULPs in bit
+        # space. Otherwise bisect the radius itself, where the graph changes.
+        lbits, ubits = reinterpret(UInt64, lower), reinterpret(UInt64, upper)
+        radius = if ubits - lbits < 16 || upper > 16lower
+            reinterpret(Float64, lbits + ((ubits - lbits) >>> 1))
+        else
+            lower + (upper - lower) / 2
+        end
+        radius < previous && _bottleneck_keep_pairs!(left, right, radius)
+        next_radius = _bottleneck_probe!(left, right, radius)
+        success = iszero(next_radius)
+        if success
+            upper = _bottleneck_matching_radius(left, right, essential)
+        else
+            lower = next_radius
+        end
+        previous = radius
+    end
+    if with_matching && !success
+        # The final failed probe leaves a valid partial matching at a smaller
+        # radius, so it can be completed directly at the exact upper bound.
+        next_radius = _bottleneck_probe!(left, right, upper)
+        @assert iszero(next_radius)
+    end
+    return upper
 end
 
 # On a common coordinate line, feasible pairs can be uncrossed. Consume
@@ -550,13 +641,9 @@ function _bottleneck_finite!(left_points, right_points, left_ids, right_ids, ess
     end
 
     l, r = _BottleneckSide(left_points), _BottleneckSide(right_points)
-    distance = _bottleneck_radius(radius -> _bottleneck_feasible!(l, r, radius), essential, upper)
-    isnothing(left_ids) && return distance, nothing
-    # The last binary-search probe can be infeasible. Rebuild the matching
-    # at the exact radius before mapping the pairs back to diagram indices.
-    feasible = _bottleneck_feasible!(l, r, distance)
-    @assert feasible
-    return distance, l.matches
+    with_matching = !isnothing(left_ids)
+    distance = _bottleneck_geometric!(l, r, essential, upper, with_matching)
+    return distance, with_matching ? l.matches : nothing
 end
 
 @inline function _diagram_pair!(pairs, n, m, i, j)

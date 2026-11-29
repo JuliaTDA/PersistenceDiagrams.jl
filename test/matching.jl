@@ -94,6 +94,26 @@ end
     check_assignment(left, right, tiny)
     check_assignment(right, left, tiny)
 
+    # Nonidentical two-dimensional diagrams can also attain a subnormal
+    # radius. A tied interval and an extra diagonal must both be covered.
+    left_points = [(4i * tiny, (4i + 6) * tiny) for i in 1:12]
+    push!(left_points, left_points[3])
+    right_points = reverse([(b + tiny, d + tiny) for (b, d) in left_points])
+    push!(right_points, (0.0, 0.0))
+    left, right = PersistenceDiagram(left_points), PersistenceDiagram(right_points)
+    @test Bottleneck()(left, right) === tiny
+    check_assignment(left, right, tiny)
+    check_assignment(right, left, tiny)
+
+    # A retained pair to an optional point may be reassigned to a required
+    # point, even when it is on the first side visited by this probe.
+    PD = TDAPersistenceDiagrams
+    left_side = PD._BottleneckSide([(0.0, 2.0, 1.0), (0.0, 6.0, 3.0)])
+    right_side = PD._BottleneckSide([(0.0, 4.0, 2.0)])
+    left_side.matches[1] = right_side.matches[1] = 1
+    @test PD._bottleneck_probe!(left_side, right_side, 2.0) === 0.0
+    @test left_side.matches == [0, 1]
+
     # Infinite intervals are matched in sorted birth order.
     left = PersistenceDiagram([(Float64(i), Inf) for i in 64:-1:1])
     right = PersistenceDiagram([(Float64(i) + 0.5, Inf) for i in 1:64])
