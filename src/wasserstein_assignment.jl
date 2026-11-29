@@ -147,18 +147,76 @@ function _wasserstein_costs(rows, cols, w, shifted)
     return costs
 end
 
+# Among a row's n cheapest columns, at least one is unused by the other
+# n-1 rows. An optimum can therefore use only the union of those lists.
+# Keep the shifted costs and use the existing order for surviving columns.
+function _rectangular_wasserstein_columns(rows, cols, limit)
+    m, n = length(cols.ids), length(rows.ids)
+    chosen = fill(false, m)
+    costs, scratch = Vector{Float64}(undef, m), Vector{Float64}(undef, m)
+    selected = 0
+    # Visit a spread of rows first so that a dispersed union can exit early.
+    @inbounds for offset in 1:8, i in offset:8:n
+        b, d, diagonal = rows.births[i], rows.deaths[i], rows.diagonal[i]
+        @simd for j in 1:m
+            pair = _wasserstein_pair_cost(b - cols.births[j], d - cols.deaths[j], Val(2))
+            costs[j] = _assignment_cost(pair, diagonal, cols.diagonal[j], Val(true))
+        end
+        copyto!(scratch, costs)
+        threshold = partialsort!(scratch, n)
+        covered = 0
+        for j in 1:m
+            if costs[j] < threshold
+                selected += !chosen[j]
+                chosen[j] = true
+                covered += 1
+            elseif costs[j] == threshold && chosen[j]
+                covered += 1
+            end
+        end
+        if covered < n
+            for j in 1:m
+                if !chosen[j] && costs[j] == threshold
+                    chosen[j] = true
+                    selected += 1
+                    covered += 1
+                    covered == n && break
+                end
+            end
+        end
+        selected > limit && return nothing
+    end
+    return findall(chosen)
+end
+
 function _dense_wasserstein_matches(rows, cols, w)
     # Initially charge all column deletions. Each row can claim a column
     # and take its deletion credit, or pay its own deletion cost. In an
     # injection, there are enough columns even for rows on the diagonal.
     # In a square assignment the total column credit is constant.
-    shifted = length(rows.ids) != length(cols.ids) || (w.p == 1 && w.q === Inf)
-    costs = _wasserstein_costs(rows, cols, w, Val(shifted))
+    n, m = length(rows.ids), length(cols.ids)
+    shifted = n != m || (w.p == 1 && w.q === Inf)
+    selected = if w.p == 2 && w.q == 2 && n >= 64 && m >= 4n
+        _rectangular_wasserstein_columns(rows, cols, min(m ÷ 2, 4n))
+    else
+        nothing
+    end
+    active = if isnothing(selected)
+        cols
+    else
+        _WassersteinPoints(cols.births[selected], cols.deaths[selected],
+            cols.diagonal[selected], cols.ids[selected], cols.essential)
+    end
+    costs = _wasserstein_costs(rows, active, w, Val(shifted))
     assignment = _shortest_assignment(costs)
     isnothing(assignment) && return nothing
     @inbounds for (i, j) in enumerate(assignment)
         diagonal = shifted ? rows.diagonal[i] : rows.diagonal[i] + cols.diagonal[j]
-        costs[j, i] < diagonal || (assignment[i] = 0)
+        if costs[j, i] < diagonal
+            isnothing(selected) || (assignment[i] = selected[j])
+        else
+            assignment[i] = 0
+        end
     end
     return assignment
 end

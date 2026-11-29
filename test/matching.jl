@@ -186,6 +186,30 @@ end
     end
 end
 
+@testset "Rectangular Wasserstein column selection" begin
+    PD = TDAPersistenceDiagrams
+    w = Wasserstein(2, 2)
+    left = PersistenceDiagram([(i / 1024, 1.0 + i / 1024 + (i % 3) / 32) for i in 1:64])
+    right = PersistenceDiagram([(i / 4096, 1.0 + i / 4096 + (i % 7) / 32) for i in 1:512])
+    rows, cols = PD._wasserstein_points(left, w), PD._wasserstein_points(right, w)
+    costs = PD._wasserstein_costs(rows, cols, w, Val(true))
+    selected = PD._rectangular_wasserstein_columns(rows, cols, length(right))
+    for i in eachindex(left)
+        threshold = partialsort(costs[:, i], length(left))
+        @test count(j -> costs[j, i] <= threshold, selected) >= length(left)
+    end
+    reference = PD._shortest_assignment(costs)
+    result = PD._dense_wasserstein_matches(rows, cols, w)
+    objective(pairs) = sum(costs[j, i] for (i, j) in enumerate(pairs))
+    @test objective(result) ≈ objective(reference)
+    @test length(unique(result)) == length(left)
+
+    duplicate = PersistenceDiagram(fill((0.0, 2.0), 512))
+    cols = PD._wasserstein_points(duplicate, w)
+    @test length(PD._rectangular_wasserstein_columns(rows, cols, 64)) == 64
+    @test isnothing(PD._rectangular_wasserstein_columns(rows, cols, 63))
+end
+
 @testset "Ordered Wasserstein matching" begin
     for interval in (x -> (4.0, 4.0 + x), x -> (-x, 0.0))
         a = interval.([mod(17i, 73) / 8 for i in 1:34])
