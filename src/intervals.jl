@@ -1,3 +1,5 @@
+abstract type _IntervalMetadata end
+
 """
     PersistenceInterval
 
@@ -29,7 +31,7 @@ julia> interval.meta1
 struct PersistenceInterval
     birth::Float64
     death::Float64
-    meta::NamedTuple
+    meta::Union{NamedTuple,_IntervalMetadata}
 end
 function PersistenceInterval(birth, death; kwargs...)
     meta = (; kwargs...)
@@ -141,13 +143,14 @@ end
 ### Metadata
 ###
 function Base.getproperty(int::PersistenceInterval, key::Symbol)
-    if hasfield(typeof(int), key)
-        return getfield(int, key)
-    elseif haskey(int.meta, key)
-        return int.meta[key]
-    else
-        error("interval $int has no $key")
-    end
+    (key === :birth || key === :death) && return getfield(int, key)
+    return _interval_metaproperty(getfield(int, :meta), int, key)
+end
+
+@inline function _interval_metaproperty(meta::NamedTuple, int, key)
+    key === :meta && return meta
+    haskey(meta, key) && return meta[key]
+    error("interval $int has no $key")
 end
 function Base.propertynames(int::PersistenceInterval, private::Bool=false)
     if private
