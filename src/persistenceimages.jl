@@ -260,7 +260,56 @@ function _image_pixel_window(squares, inverse_variance)
     return max(1, lo - 1):min(length(squares) - 1, hi)
 end
 
-function _binormal_image(pi, diagram, n, m, inverse_variance)
+# Integer coordinates give integer squared distances. Each axis saturates at
+# the underflow cutoff. The zero tail lets their sum index the table directly.
+function _image_gaussian_lookup(pi, diagram, inverse_variance, normalization)
+    limit = 1492 / inverse_variance
+    n = length(diagram)
+    if n < 512 || !(limit <= min(65535, 8n)) ||
+            !(all(isinteger, pi.xs) && all(isinteger, pi.ys))
+        return nothing
+    end
+    matches = 0
+    @inbounds for i in 1:cld(n, 16):n
+        interval = diagram[i]
+        matches += isinteger(birth(interval)) && isinteger(persistence(interval))
+    end
+    matches >= 8 || return nothing
+    cutoff = ceil(Int, limit)
+    density = zeros(2cutoff + 1)
+    @inbounds for i in 0:(cutoff - 1)
+        density[i + 1] = normalization * exp(-Float64(i) * 0.5 * inverse_variance)
+    end
+    return (; density, cutoff=Float64(cutoff), row_offsets=Vector{Int}(undef, length(pi.ys)))
+end
+
+function _fill_gaussian_vertices!(vertices, xs, ys, rows, columns, w, inverse_variance,
+                                  normalization, ::Nothing)
+    @inbounds for j in first(columns):(last(columns) + 1), i in first(rows):(last(rows) + 1)
+        exponent = -(xs[j] + ys[i]) * 0.5 * inverse_variance
+        vertices[i, j] = w * (normalization * exp(exponent)) * 0.25
+    end
+    return nothing
+end
+
+function _fill_gaussian_vertices!(vertices, xs, ys, rows, columns, w, inverse_variance,
+                                  normalization, lookup)
+    vertex_rows = first(rows):(last(rows) + 1)
+    vertex_columns = first(columns):(last(columns) + 1)
+    @inbounds for i in vertex_rows
+        lookup.row_offsets[i] = unsafe_trunc(Int, min(ys[i], lookup.cutoff))
+    end
+    @inbounds for j in vertex_columns
+        x = unsafe_trunc(Int, min(xs[j], lookup.cutoff)) + 1
+        @simd for i in vertex_rows
+            vertices[i, j] = w * lookup.density[x + lookup.row_offsets[i]] * 0.25
+        end
+    end
+    return nothing
+end
+
+function _binormal_image(pi, diagram, n, m, inverse_variance,
+                         lookup=_image_gaussian_lookup(pi, diagram, inverse_variance, inv2π * inverse_variance))
     rows, columns = 1:n, 1:m
     result = zeros(n, m)
     vertices = Matrix{Float64}(undef, n + 1, m + 1)
@@ -284,10 +333,9 @@ function _binormal_image(pi, diagram, n, m, inverse_variance)
             c = _image_pixel_window(x_squares, inverse_variance)
             (isempty(r) || isempty(c)) && continue
         end
-        for j in first(c):(last(c) + 1), i in first(r):(last(r) + 1)
-            exponent = -(x_squares[j] + y_squares[i]) * 0.5 * inverse_variance
-            vertices[i, j] = w * (normalization * exp(exponent)) * 0.25
-        end
+        cache = lookup !== nothing && isinteger(b) && isinteger(p) ? lookup : nothing
+        _fill_gaussian_vertices!(vertices, x_squares, y_squares, r, c, w, inverse_variance,
+                                 normalization, cache)
         _add_image_vertices!(result, vertices, r, c)
     end
     return result

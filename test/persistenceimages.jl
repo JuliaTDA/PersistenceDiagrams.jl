@@ -112,3 +112,22 @@ end
     @test isequal(result, reference(diagram))
     @test count(isnan, result) == 32
 end
+
+@testset "Integer Gaussian image lookup preserves the reference arithmetic" begin
+    points = [(Float64(i % 103), Float64(i % 103 + i % 83)) for i in 1:1024]
+    append!(points, [(-0.0, 1.0), (1.25, 2.5), (2.0, Inf), (-floatmax(Float64), floatmax(Float64))])
+    diagram = PersistenceDiagram(points)
+    ys = [0.0, 1.0, 17.0, 31.0, 69.0, 81.0, 256.0]
+    xs = [0.0, 2.0, 6.0, 21.0, 52.0, 97.0, 1e200]
+    for (axis, sigma, cached) in ((xs, 0.125, true), (xs, 2.0, true), (xs, 8.0, false),
+                                  ([0.0, 0.5, 1.0, 14.0, 255.0], 2.0, false))
+        image = PersistenceImage(ys, axis; sigma)
+        variance = 1 / abs2(sigma)
+        lookup = TDAPersistenceDiagrams._image_gaussian_lookup(
+            image, diagram, variance, TDAPersistenceDiagrams.inv2π * variance)
+        @test !isnothing(lookup) == cached
+        reference = PersistenceImage(ys, axis;
+            distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
+        @test isequal(image(diagram), reference(diagram))
+    end
+end
