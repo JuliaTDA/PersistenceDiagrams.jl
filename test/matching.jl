@@ -210,6 +210,34 @@ end
     @test isnothing(PD._rectangular_wasserstein_columns(rows, cols, 63))
 end
 
+@testset "Wasserstein transport with repeated intervals" begin
+    PD = TDAPersistenceDiagrams
+    # The second group displaces two units of the first group's flow.
+    @test PD._wasserstein_transport([0.0 1.0; 1.0 100.0], [3, 2], [3, 2]) == [1 2; 2 0]
+
+    repeated = PersistenceDiagram(vcat(fill((0.0, 4.0), 128), fill((-8.0, -6.0), 128),
+        fill((0.0, 0.0), 8), [(4.0, Inf)]))
+    other = PersistenceDiagram(vcat(fill((1.0, 5.0), 96), fill((20.0, 22.0), 256),
+        [(5.0, Inf)]))
+    axis_left = PersistenceDiagram(vcat(fill((0.0, 100.0), 128), fill((-1.0, 100.0), 128)))
+    axis_right = PersistenceDiagram(vcat(fill((0.0, 100.0), 128), fill((1.0, 100.0), 128)))
+    w = Wasserstein(2, 2)
+    for (a, b, expected) in ((repeated, other, sqrt(1217.0)), (axis_left, axis_right, 16.0))
+        rows, cols = PD._wasserstein_points(a, w), PD._wasserstein_points(b, w)
+        @test !isnothing(PD._grouped_wasserstein_matches(rows, cols))
+        for (left, right) in ((a, b), (b, a))
+            result = matching(w, left, right)
+            n = length(left) + length(right)
+            @test first.(result.matching) == 1:n
+            @test sort!(last.(result.matching)) == 1:n
+            @test weight(result) ≈ expected
+            @test w(left, right) === weight(result)
+            costs = _adjacency_matrix(left, right, 2.0, 2.0)
+            @test sum(costs[j, i] for (i, j) in result.matching) ≈ expected^2
+        end
+    end
+end
+
 @testset "Ordered Wasserstein matching" begin
     for interval in (x -> (4.0, 4.0 + x), x -> (-x, 0.0))
         a = interval.([mod(17i, 73) / 8 for i in 1:34])

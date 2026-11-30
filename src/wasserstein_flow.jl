@@ -134,3 +134,160 @@ function _zero_axis_wasserstein_cost(x, y, direction, a, b, pairs, n, m)
     end
     return Float64(cost) / (2 * scale)
 end
+
+function _wasserstein_point_groups(points)
+    groups = Vector{Int}[]
+    indices = Dict{Tuple{Float64,Float64},Int}()
+    @inbounds for i in eachindex(points.ids)
+        key = (points.births[i], points.deaths[i])
+        group = get(indices, key, 0)
+        if iszero(group)
+            length(groups) == 256 && return nothing
+            push!(groups, [i])
+            indices[key] = length(groups)
+        else
+            push!(groups[group], i)
+        end
+    end
+    return groups
+end
+
+# The last row supplies diagonal copies of the columns, and the last column
+# accepts diagonal copies of the rows. Their mutual edge balances paired mass.
+# Send whole units of multiplicity along each shortest residual path.
+function _wasserstein_transport(costs, supply, demand)
+    m, n = size(costs)
+    flow = zeros(Int, m, n)
+    potential = zeros(n + m)
+    sink_potential = 0.0
+    distance = similar(potential)
+    predecessor = zeros(Int, n + m)
+    settled = Vector{Bool}(undef, n + m)
+    remaining = sum(supply)
+    @inbounds while remaining > 0
+        fill!(distance, Inf)
+        fill!(settled, false)
+        for i in 1:n
+            if supply[i] > 0
+                distance[i] = -potential[i]
+                predecessor[i] = 0
+            end
+        end
+        terminal, last_col = Inf, 0
+        while true
+            nearest, node = terminal, 0
+            for k in eachindex(distance)
+                if !settled[k] && distance[k] < nearest
+                    nearest, node = distance[k], k
+                end
+            end
+            iszero(node) && break
+            settled[node] = true
+            base = nearest + potential[node]
+            if node <= n
+                row_costs = @view costs[:, node]
+                for j in 1:m
+                    k = n + j
+                    value = base + row_costs[j] - potential[k]
+                    if !settled[k] && value < distance[k]
+                        distance[k] = value
+                        predecessor[k] = node
+                    end
+                end
+            else
+                j = node - n
+                value = base - sink_potential
+                if demand[j] > 0 && value < terminal
+                    terminal, last_col = value, j
+                end
+                for i in 1:n
+                    if !settled[i] && flow[j, i] > 0
+                        value = base - costs[j, i] - potential[i]
+                        if value < distance[i]
+                            distance[i] = value
+                            predecessor[i] = node
+                        end
+                    end
+                end
+            end
+        end
+        # A diagonal route always exists for the remaining mass. Clipping the
+        # labels at the sink distance also updates nodes skipped by the search.
+        iszero(last_col) && return nothing
+        for k in eachindex(potential)
+            potential[k] += min(terminal, distance[k])
+        end
+        sink_potential += terminal
+
+        amount = demand[last_col]
+        j = last_col
+        i = predecessor[n + j]
+        while !iszero(predecessor[i])
+            j = predecessor[i] - n
+            amount = min(amount, flow[j, i])
+            i = predecessor[n + j]
+        end
+        amount = min(amount, supply[i])
+        supply[i] -= amount
+        demand[last_col] -= amount
+        remaining -= amount
+
+        j = last_col
+        while true
+            i = predecessor[n + j]
+            flow[j, i] += amount
+            iszero(predecessor[i]) && break
+            j = predecessor[i] - n
+            flow[j, i] -= amount
+        end
+    end
+    return flow
+end
+
+function _grouped_wasserstein_matches(rows, cols)
+    row_groups = _wasserstein_point_groups(rows)
+    isnothing(row_groups) && return nothing
+    col_groups = _wasserstein_point_groups(cols)
+    isnothing(col_groups) && return nothing
+    n, m = length(row_groups), length(col_groups)
+    # Leave room for searches through the grouped graph when multiplicities
+    # are small relative to its number of vertices.
+    compression = (length(rows.ids) ÷ n) * (length(cols.ids) ÷ m)
+    compression >= 4 * (n + m) || return nothing
+
+    costs = Matrix{Float64}(undef, m + 1, n + 1)
+    @inbounds for i in 1:n
+        row = first(row_groups[i])
+        diagonal = rows.diagonal[row]
+        for j in 1:m
+            col = first(col_groups[j])
+            pair = _wasserstein_pair_cost(
+                rows.births[row] - cols.births[col], rows.deaths[row] - cols.deaths[col], Val(2)
+            )
+            costs[j, i] = pair < diagonal + cols.diagonal[col] ? pair : Inf
+        end
+        costs[end, i] = diagonal
+    end
+    @inbounds for j in 1:m
+        costs[j, end] = cols.diagonal[first(col_groups[j])]
+    end
+    costs[end, end] = 0.0
+    supply = [length.(row_groups); length(cols.ids)]
+    demand = [length.(col_groups); length(rows.ids)]
+    flow = _wasserstein_transport(costs, supply, demand)
+    isnothing(flow) && return nothing
+
+    assignment = zeros(Int, length(rows.ids))
+    col_end = zeros(Int, m)
+    @inbounds for i in 1:n
+        k = 0
+        for j in 1:m
+            for _ in 1:flow[j, i]
+                k += 1
+                col_end[j] += 1
+                assignment[row_groups[i][k]] = col_groups[j][col_end[j]]
+            end
+        end
+    end
+    return assignment
+end

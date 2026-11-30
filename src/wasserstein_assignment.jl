@@ -396,7 +396,15 @@ function _wasserstein_assignment(w, left, right, with_matching)
     end
     isfinite(essential) || return nothing
 
-    if min(length(a.ids), length(b.ids)) >= 8
+    swapped = length(a.ids) > length(b.ids)
+    rows, cols = swapped ? (b, a) : (a, b)
+    assignment = if w.p == 2 && w.q == 2 && length(rows.ids) >= 256
+        _grouped_wasserstein_matches(rows, cols)
+    else
+        nothing
+    end
+
+    if isnothing(assignment) && length(rows.ids) >= 8
         ordered = _ordered_wasserstein_cost(a, b, w, pairs, n, m)
         if !isnothing(ordered)
             distance = (ordered + essential)^(1 / w.p)
@@ -408,13 +416,13 @@ function _wasserstein_assignment(w, left, right, with_matching)
         end
     end
 
-    swapped = length(a.ids) > length(b.ids)
-    rows, cols = swapped ? (b, a) : (a, b)
     if w.p == 1 && w.q === Inf && length(rows.ids) >= 128
         _cancel_equal_wasserstein_points!(rows, cols, pairs, n, m, swapped)
     end
     if !isempty(rows.ids)
-        assignment = _sparse_wasserstein_matches(rows, cols, w)
+        if isnothing(assignment)
+            assignment = _sparse_wasserstein_matches(rows, cols, w)
+        end
         if isnothing(assignment)
             assignment = _dense_wasserstein_matches(rows, cols, w)
         end
