@@ -64,6 +64,39 @@ end
     end
 end
 
+@testset "topological vector truncated pair search" begin
+    function exhaustive_vector(points, k)
+        bars = [(b, d) for (b, d) in points if isfinite(d) && d > b]
+        distances = Float64[]
+        for i in eachindex(bars), j in 1:(i - 1)
+            b, d = bars[i]
+            c, e = bars[j]
+            push!(distances, min(max(abs(b - c), abs(d - e)), (d - b) / 2, (e - c) / 2))
+        end
+        sort!(distances; rev=true)
+        result = zeros(k)
+        count = min(k, length(distances))
+        result[1:count] = distances[1:count]
+        return result
+    end
+
+    rng = MersenneTwister(7913)
+    for points in (
+        [(b, b + rand(rng, 1:100) / 8) for b in rand(rng, -12:0.25:12, 151)],
+        [(b, b + 16 + rand(rng, 1:10) / 16) for b in rand(rng, -1:0.0625:1, 129)],
+        [(i % 3, 12 + i % 3) for i in 1:96],
+        fill((1.0, 2.0), 101),
+        [(-floatmax(Float64), floatmax(Float64)), (-floatmax(Float64), 1.0), (0.0, 2.0)],
+    )
+        points = vcat(points, [(1.0, Inf), (2.0, 2.0), (0.0, nextfloat(0.0))])
+        diagram = PersistenceDiagram(points)
+        for k in (1, 7, 21, 64, 300)
+            @test isequal(TopologicalVector(; length=k)(diagram), exhaustive_vector(points, k))
+        end
+    end
+    @test_throws ArgumentError TopologicalVector()(PersistenceDiagram([(2.0, 1.0)]))
+end
+
 @testset "ATOL fixed and trained codebooks" begin
     d = PersistenceDiagram([(0.0,1.0),(2.0,3.0)];dim=1)
     v = Atol([0.0 1.0;2.0 3.0],[1.0,1.0])

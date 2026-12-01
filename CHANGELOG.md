@@ -34,6 +34,8 @@
 * Add Euler characteristic curves, integrated persistence blocks, tropical
   coordinates, compact tent templates, complex polynomials, topological vectors,
   and seeded ATOL codebooks, with fixed-shape MLJ adapters and reference tests.
+* Compute truncated topological vectors exactly with persistence bounds and
+  coordinate extrema, using linear workspace in the input and output sizes.
 
 * Establishes an independent experimental JuliaTDA fork of PersistenceDiagrams.jl with its own package name and UUID.
 * Preserves the public function/type names; updates imports, MLJ metadata, tests and documentation to the new package identity.

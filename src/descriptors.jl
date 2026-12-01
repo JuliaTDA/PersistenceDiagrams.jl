@@ -251,13 +251,121 @@ end
 output_size(v::TopologicalVector) = v.length
 function (v::TopologicalVector)(diagram::PersistenceDiagram)
     points = _finite_points(diagram)
-    distances = [min(max(abs(a-c),abs(b-d)),(b-a)/2,(d-c)/2)
-        for (i,(a,b)) in enumerate(points) for (c,d) in points[i+1:end]]
-    sort!(distances;rev=true)
     result = zeros(v.length)
-    count = min(v.length,length(distances))
-    result[1:count] .= distances[1:count]
+    n = length(points)
+    pair_count = widemul(n, n - 1) ÷ 2
+    count = Int(min(v.length, pair_count))
+    iszero(count) && return result
+    best = view(result, 1:count)
+
+    if count == pair_count
+        # The output already has room for all pairs.
+        index = 0
+        @inbounds for i in 2:n, j in 1:(i - 1)
+            b, d = points[i]
+            c, e = points[j]
+            index += 1
+            best[index] = _topological_distance(b, d, c, e, min(d - b, e - c) / 2)
+        end
+    else
+        # The later bar caps each pair. A small prefix often suffices to
+        # prove that the rest cannot improve the result.
+        lifetime = p -> p[2] - p[1]
+        prefix = min(n, max(32, 4isqrt(count)))
+        partialsort!(points, 1:prefix; by=lifetime, rev=true)
+        use_extrema = count < cld(n, 4)
+        extrema = Matrix{Tuple{Float64,Int}}(undef, use_extrema ? count : 0, 4)
+        seen = zeros(Int, use_extrema ? prefix : 0)
+        @inbounds for i in 1:n
+            if i == prefix + 1
+                (lifetime(points[prefix]) / 2 <= best[1]) && break
+                if _topological_caps_matter(points)
+                    sort!(view(points, i:n); by=lifetime, rev=true)
+                end
+                use_extrema && fill!(resize!(seen, n), 0)
+            end
+            b, d = points[i]
+            cap = (d - b) / 2
+            cap <= best[1] && break
+            if use_extrema
+                _topological_extreme_pairs!(best, points, extrema, seen, i, b, d, cap)
+            else
+                for j in 1:(i - 1)
+                    c, e = points[j]
+                    _topological_offer!(best, _topological_distance(b, d, c, e, cap))
+                end
+            end
+        end
+    end
+    sort!(best; rev=true)
     return result
+end
+
+@inline _topological_distance(b, d, c, e, cap) = min(max(abs(b - c), abs(d - e)), cap)
+
+# If every cap exceeds the diagram's diameter, the tail can stay unordered.
+function _topological_caps_matter(points)
+    min_b, min_d = first(points)
+    max_b, max_d = min_b, min_d
+    min_cap = (min_d - min_b) / 2
+    for (b, d) in points
+        min_b, max_b = min(min_b, b), max(max_b, b)
+        min_d, max_d = min(min_d, d), max(max_d, d)
+        min_cap = min(min_cap, (d - b) / 2)
+        max(max_b - min_b, max_d - min_d) > min_cap && return true
+    end
+    return false
+end
+
+# Keep the largest values in a fixed-size min-heap, padded with zeros.
+@inline function _topological_offer!(best, value)
+    @inbounds begin
+        value <= best[1] && return
+        parent = 1
+        while parent <= length(best) ÷ 2
+            child = 2parent
+            if child < length(best) && best[child + 1] < best[child]
+                child += 1
+            end
+            best[child] >= value && break
+            best[parent] = best[child]
+            parent = child
+        end
+        best[parent] = value
+    end
+    return nothing
+end
+
+function _topological_extreme_pairs!(best, points, extrema, seen, i, b, d, cap)
+    # L∞ is the maximum of four signed coordinate differences. If a bar
+    # misses the first k entries on its maximizing axis, k distinct bars
+    # already give at least its score, even after capping by persistence.
+    occupied = min(i - 1, length(best))
+    coordinates = (b, -b, d, -d)
+    @inbounds for axis in 1:4
+        coordinate = coordinates[axis]
+        for j in 1:occupied
+            extreme, partner = extrema[j, axis]
+            min(extreme - coordinate, cap) <= best[1] && break
+            seen[partner] == i && continue
+            seen[partner] = i
+            c, e = points[partner]
+            _topological_offer!(best, _topological_distance(b, d, c, e, cap))
+        end
+        # Insert this bar only after querying its predecessors on this axis.
+        if occupied < length(best)
+            slot = occupied + 1
+        else
+            coordinate <= extrema[occupied, axis][1] && continue
+            slot = occupied
+        end
+        while slot > 1 && coordinate > extrema[slot - 1, axis][1]
+            extrema[slot, axis] = extrema[slot - 1, axis]
+            slot -= 1
+        end
+        extrema[slot, axis] = (coordinate, i)
+    end
+    return nothing
 end
 
 """
