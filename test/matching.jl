@@ -333,6 +333,21 @@ end
     end
 end
 
+@testset "Sparse Wasserstein column index width" begin
+    PD = TDAPersistenceDiagrams
+    metric = Wasserstein()
+    for (m, I) in ((Int(typemax(UInt16)), UInt16), (Int(typemax(UInt16)) + 1, Int32))
+        a = PersistenceDiagram([(4.0m, 4.0m + 1)])
+        b = PersistenceDiagram([(4.0i, 4.0i + 1) for i in 1:m])
+        rows = PD._wasserstein_points(a, metric)
+        cols = PD._wasserstein_points(b, metric)
+        offsets, targets, weights, order = PD._sparse_wasserstein_graph(rows, cols, Val(1), 1)
+        @test only(targets) === I(m)
+        bins, minima = PD._bin_wasserstein_rows!(offsets, targets, weights)
+        @test PD._sparse_shortest_assignment(bins, targets, weights, m, minima) == [m]
+    end
+end
+
 @testset "Sparse Wasserstein matching" begin
     PD = TDAPersistenceDiagrams
     # A later row can take an occupied column and move its owner to the diagonal.

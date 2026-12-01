@@ -77,7 +77,7 @@ function _sparse_wasserstein_row!(edges, slot, rows, i, geometry, power)
                 count = stop - first + 1
                 if mask == typemax(UInt32) >>> (block - count)
                     @simd for k in 0:(count - 1)
-                        targets[slot + k] = Int32(first + k)
+                        targets[slot + k] = first + k
                         weights[slot + k] = scratch[k + 1]
                     end
                     slot += count
@@ -85,7 +85,7 @@ function _sparse_wasserstein_row!(edges, slot, rows, i, geometry, power)
                     while !iszero(mask)
                         k = trailing_zeros(mask)
                         mask &= mask - UInt32(1)
-                        targets[slot] = Int32(first + k)
+                        targets[slot] = first + k
                         weights[slot] = scratch[k + 1]
                         slot += 1
                     end
@@ -99,6 +99,11 @@ function _sparse_wasserstein_row!(edges, slot, rows, i, geometry, power)
 end
 
 function _sparse_wasserstein_graph(rows, cols, power, max_edges)
+    index_type = length(cols.ids) <= typemax(UInt16) ? UInt16 : Int32
+    return _sparse_wasserstein_graph(rows, cols, power, max_edges, index_type)
+end
+
+function _sparse_wasserstein_graph(rows, cols, power, max_edges, ::Type{I}) where {I}
     order = sortperm(cols.births)
     coords = (cols.births[order], cols.deaths[order], cols.diagonal[order])
     boxes, base, block = _wasserstein_boxes(coords...)
@@ -119,7 +124,7 @@ function _sparse_wasserstein_graph(rows, cols, power, max_edges)
         offsets[i + 1] - 1 <= max_edges || return nothing
     end
     count = last(offsets) - 1
-    targets = Vector{Int32}(undef, count)
+    targets = Vector{I}(undef, count)
     weights = Vector{Float64}(undef, count)
     scratch = Vector{Float64}(undef, block)
     @inbounds for i in 1:n
@@ -215,7 +220,7 @@ function _bin_wasserstein_rows!(offsets, targets, weights)
     minima = fill(Inf, n * bins)
     cursor = Vector{Int}(undef, bins)
     largest = maximum(i -> offsets[i + 1] - offsets[i], 1:n)
-    target_row = Vector{Int32}(undef, largest)
+    target_row = similar(targets, largest)
     weight_row = Vector{Float64}(undef, largest)
     @inbounds for i in 1:n
         start = offsets[i]
