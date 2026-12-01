@@ -217,10 +217,14 @@ function (pi::PersistenceImage)(diagram::PersistenceDiagram)
     m = length(pi.xs) - 1
     # User-defined weights or axes can have side effects during evaluation.
     if pi.distribution isa Binormal && pi.weight isa DefaultWeightingFunction &&
-            pi.xs isa _GaussianImageAxis && pi.ys isa _GaussianImageAxis && n >= 4 && m >= 4
+            pi.xs isa _GaussianImageAxis && pi.ys isa _GaussianImageAxis
         inverse_variance = 1 / abs2(pi.distribution.sigma)
         if 0 < inverse_variance < Inf
-            return _binormal_image(pi, diagram, n, m, inverse_variance)
+            if n > 0 && m == 1 && isfinite(first(pi.xs)) && first(pi.xs) == last(pi.xs)
+                return _binormal_column_image(pi, diagram, n, inverse_variance)
+            elseif n >= 4 && m >= 4
+                return _binormal_image(pi, diagram, n, m, inverse_variance)
+            end
         end
     end
     result = zeros(n, m)
@@ -258,6 +262,63 @@ function _image_pixel_window(squares, inverse_variance)
     isnothing(lo) && return 1:0
     hi = findlast(possible, squares)
     return max(1, lo - 1):min(length(squares) - 1, hi)
+end
+
+# Find the vertices that may have a nonzero contribution on either side of the
+# distance minimum. Include the adjacent pixel of each boundary vertex.
+@inline function _image_gaussian_column_window(ys, p, inverse_variance)
+    possible(y) = abs2(y - p) * 0.5 * inverse_variance < 746.0
+    pivot = searchsortedfirst(ys, p)
+    lo, hi = 1, pivot
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        if possible(ys[mid])
+            hi = mid
+        else
+            lo = mid + 1
+        end
+    end
+    first_pixel = max(1, lo - 1)
+    lo, hi = pivot, length(ys) + 1
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        if possible(ys[mid])
+            lo = mid + 1
+        else
+            hi = mid
+        end
+    end
+    return first_pixel:min(length(ys) - 1, lo - 1)
+end
+
+@inline function _image_gaussian_vertex(squared_distance, weight, inverse_variance, normalization)
+    exponent = -squared_distance * 0.5 * inverse_variance
+    return weight * (normalization * exp(exponent)) * 0.25
+end
+
+function _binormal_column_image(pi, diagram, n, inverse_variance)
+    result = zeros(n, 1)
+    normalization = inv2π * inverse_variance
+    x, ys = first(pi.xs), pi.ys
+    use_windows = n >= 32 && last(ys) - first(ys) >= 2sqrt(1492 / inverse_variance) &&
+        all(isfinite, ys) && issorted(ys)
+    @inbounds for interval in Iterators.filter(isfinite, diagram)
+        b, p = birth(interval), persistence(interval)
+        w = pi.weight(b, p)
+        x_squared = abs2(x - b)
+        rows = use_windows && isfinite(p) ? _image_gaussian_column_window(ys, p, inverse_variance) : (1:n)
+        isempty(rows) && continue
+        lower = _image_gaussian_vertex(
+            x_squared + abs2(ys[first(rows)] - p), w, inverse_variance, normalization)
+        for i in rows
+            upper = _image_gaussian_vertex(
+                x_squared + abs2(ys[i + 1] - p), w, inverse_variance, normalization)
+            # Both x vertices coincide. Retain the original order of the four terms.
+            result[i] += lower + upper + lower + upper
+            lower = upper
+        end
+    end
+    return result
 end
 
 # Integer coordinates give integer squared distances. Each axis saturates at

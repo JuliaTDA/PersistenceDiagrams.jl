@@ -113,6 +113,32 @@ end
     @test count(isnan, result) == 32
 end
 
+@testset "One-column Gaussian images retain the four-vertex sum" begin
+    h0 = PersistenceDiagram([(0.0, 0.0), (0.0, 0.25), (0.0, 4.0), (0.0, 63.0), (0.0, Inf)])
+    mixed = PersistenceDiagram([(-0.25, 0.0), (0.0, 0.0), (0.0, 4.0),
+                                (0.25, 47.0), (0.0, 128.0), (-Inf, 1.0), (0.0, Inf)])
+    function check_column(image, diagram)
+        reference = PersistenceImage(image.ys, image.xs;
+            distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
+        @test isequal(image(diagram), reference(diagram))
+    end
+    fitted = PersistenceImage([h0]; size=(96, 20))
+    @test TDAPersistenceDiagrams.output_size(fitted) == 96
+    check_column(fitted, h0)
+    for sigma in (0.125, 4.0), rows in (1, 128)
+        check_column(PersistenceImage((0.0, 64.0), (0.0, 0.0); size=(rows, 1), sigma), mixed)
+    end
+
+    # Duplicate vertices at the center and on both sides of an active window.
+    ys = sort!(vcat(collect(0.0:64.0), [0.0, 4.0, 4.0, 64.0]))
+    image = PersistenceImage(ys, [-0.0, 0.0]; sigma=0.125)
+    check_column(image, mixed)
+    reference = PersistenceImage(ys, image.xs;
+        distribution=(x, y) -> image.distribution(x, y), weight=image.weight)
+    ys[4], ys[50] = ys[50], ys[4]
+    @test isequal(image(mixed), reference(mixed))
+end
+
 @testset "Integer Gaussian image lookup preserves the reference arithmetic" begin
     points = [(Float64(i % 103), Float64(i % 103 + i % 83)) for i in 1:1024]
     append!(points, [(-0.0, 1.0), (1.25, 2.5), (2.0, Inf), (-floatmax(Float64), floatmax(Float64))])
