@@ -190,16 +190,24 @@ function _scale_space_grid_sum(left, right, origin, span, denominator, reflectio
 
     gaussian = [exp(-(i / squared_scale) / denominator) for i in 0:last_distance]
     reflection = [-expm1(-(i / squared_scale) / reflection_denominator) for i in 0:last_product]
-    encode(points) = [(Int((b - origin[1]) * scale), Int((d - origin[2]) * scale),
-                       Int(p * scale)) for (b, d, p) in points]
-    l = encode(left)
-    r = left === right ? l : encode(right)
+    l = _scale_space_grid_points(left, origin, scale)
+    r = left === right ? l : _scale_space_grid_points(right, origin, scale)
     value = 0.0
     @inbounds for (xb, xd, xp) in l, (yb, yd, yp) in r
         squared_distance = (xb - yb)^2 + (xd - yd)^2
         value += gaussian[squared_distance + 1] * reflection[xp * yp + 1]
     end
     return value
+end
+
+function _scale_space_grid_points(points, (birth_origin, death_origin), scale)
+    encoded = Vector{NTuple{3,Int}}(undef, length(points))
+    @inbounds for i in eachindex(points)
+        b, d, p = points[i]
+        encoded[i] = (Int((b - birth_origin) * scale), Int((d - death_origin) * scale),
+                      Int(p * scale))
+    end
+    return encoded
 end
 
 function _scale_space_window_sum(left, right, denominator, reflection_denominator,
