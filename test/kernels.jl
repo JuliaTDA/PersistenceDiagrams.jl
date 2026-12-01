@@ -42,6 +42,33 @@ using TDAPersistenceDiagrams: AbstractPersistenceKernel
     end
 end
 
+@testset "Exact scale-space windows" begin
+    left = PersistenceDiagram([(20.0i, 20.0i + 0.125) for i in 64:-1:1])
+    right = PersistenceDiagram([(20.0i + 0.125, 20.0i + 0.25) for i in [1:2:63; 2:2:64]])
+    displaced = PersistenceDiagram([(b + 10_000.0, d + 10_000.0) for (b, d) in right])
+    dense = PersistenceDiagram([(i / 128, 0.25 + i / 128) for i in 64:-1:1])
+    mixed = PersistenceDiagram([left.intervals; PersistenceInterval(0.0, Inf);
+                               PersistenceInterval(0.0, 0.0)])
+    outlier = PersistenceDiagram([dense.intervals; PersistenceInterval(10_000.0, 10_000.25)])
+    for sigma in (0.001, 0.7, nextfloat(0.0), floatmax(Float64))
+        kernel = PersistenceScaleSpaceKernel(; sigma)
+        for (a, b) in ((left, right), (left, displaced), (mixed, right), (left, left),
+                       (dense, dense), (outlier, dense))
+            @test isequal(kernel(a, b), kernel(a.intervals, b.intervals))
+        end
+    end
+
+    invalid = PersistenceDiagram([left.intervals; PersistenceInterval(0.0, -1.0)])
+    essential = PersistenceDiagram(fill((0.0, Inf), 40))
+    overflow = PersistenceDiagram([left.intervals;
+                                  PersistenceInterval(-floatmax(Float64), floatmax(Float64))])
+    diagonal = PersistenceDiagram(fill((0.0, 0.0), 40))
+    kernel = PersistenceScaleSpaceKernel(; sigma=0.001)
+    @test_throws ArgumentError kernel(invalid, diagonal)
+    @test kernel(invalid, essential) == 0.0
+    @test isequal(kernel(overflow, diagonal), kernel(overflow.intervals, diagonal.intervals))
+end
+
 @testset "Prepared persistence-weighted Gaussian Gram matrices" begin
     diagrams = [PersistenceDiagram([(0.0, Inf)]), PersistenceDiagram(PersistenceInterval[]),
         PersistenceDiagram([(0.0, 0.0), (0.0, 1.0), (0.0, 1.0)]),

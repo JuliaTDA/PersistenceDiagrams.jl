@@ -20,7 +20,9 @@ struct PersistenceScaleSpaceKernel <: AbstractPersistenceKernel
     end
 end
 
-function (k::PersistenceScaleSpaceKernel)(left, right)
+(k::PersistenceScaleSpaceKernel)(left, right) = _scale_space_generic(k, left, right)
+
+function _scale_space_generic(k, left, right)
     value = 0.0
     for x in left, y in right
         isfinite(x) && isfinite(y) || continue
@@ -33,6 +35,100 @@ function (k::PersistenceScaleSpaceKernel)(left, right)
         value += exp(-a) * (-expm1(-delta))
     end
     return value / (8π * k.sigma)
+end
+
+function (k::PersistenceScaleSpaceKernel)(left::PersistenceDiagram, right::PersistenceDiagram)
+    denominator = 8 * k.sigma
+    normalization = 8π * k.sigma
+    if min(length(left), length(right)) < 32 || !(0 < denominator < Inf) ||
+            !isfinite(normalization)
+        return _scale_space_generic(k, left, right)
+    end
+
+    l = _scale_space_points(left)
+    r = left === right ? l : _scale_space_points(right)
+    # The generic path also preserves validation when the other diagram
+    # has no finite bars, and arithmetic for overflowing lifetimes.
+    if isnothing(l) || isnothing(r)
+        return _scale_space_generic(k, left, right)
+    end
+    (isempty(l) || isempty(r)) && return 0.0
+    value = _scale_space_sum(l, r, denominator, 4 * k.sigma)
+    return value / normalization
+end
+
+function _scale_space_points(diagram)
+    points = NTuple{3,Float64}[]
+    sizehint!(points, length(diagram))
+    for bar in diagram
+        isfinite(bar) || continue
+        b, d = birth(bar), death(bar)
+        lifetime = d - b
+        isfinite(lifetime) && lifetime >= 0 || return nothing
+        lifetime > 0 && push!(points, (b, d, lifetime))
+    end
+    return points
+end
+
+@inline function _scale_space_pair(x, y, denominator, reflection_denominator)
+    a = ((x[1] - y[1])^2 + (x[2] - y[2])^2) / denominator
+    delta = (x[3] * y[3]) / reflection_denominator
+    return exp(-a) * (-expm1(-delta))
+end
+
+function _scale_space_sum(left, right, denominator, reflection_denominator)
+    # Check the largest span first. If even that cannot skip a pair,
+    # avoid sorting the coordinates and screening the row windows.
+    span = ntuple(Val(2)) do axis
+        lmin, lmax = extrema(p -> p[axis], left)
+        rmin, rmax = extrema(p -> p[axis], right)
+        max(rmax - lmin, lmax - rmin)
+    end
+    axis = span[1] >= span[2] ? 1 : 2
+    if span[axis]^2 / denominator >= 746.0
+        order = sortperm(right; by=p -> p[axis])
+        coordinates = [right[j][axis] for j in order]
+        outside(a, b) = b > a && (b - a)^2 / denominator >= 746.0
+        samples = 1:cld(length(left), 16):length(left)
+        candidates = 0
+        @inbounds for i in samples
+            coordinate = left[i][axis]
+            lo = searchsortedfirst(coordinates, coordinate; lt=outside)
+            hi = searchsortedlast(coordinates, coordinate; lt=outside)
+            candidates += hi - lo + 1
+        end
+        if 8candidates <= length(samples) * length(right)
+            return _scale_space_window_sum(left, right, denominator, reflection_denominator,
+                                           axis, order, coordinates, outside)
+        end
+    end
+    value = 0.0
+    @inbounds for x in left, y in right
+        value += _scale_space_pair(x, y, denominator, reflection_denominator)
+    end
+    return value
+end
+
+function _scale_space_window_sum(left, right, denominator, reflection_denominator,
+                                 axis, order, coordinates, outside)
+    indices = Vector{Int}(undef, length(right))
+    value = 0.0
+    @inbounds for x in left
+        coordinate = x[axis]
+        lo = searchsortedfirst(coordinates, coordinate; lt=outside)
+        hi = searchsortedlast(coordinates, coordinate; lt=outside)
+        # The omitted terms are exactly zero. Retain the summation order
+        # of the remaining terms even when the diagram arrived shuffled.
+        count = hi - lo + 1
+        iszero(count) && continue
+        copyto!(indices, 1, order, lo, count)
+        selected = view(indices, 1:count)
+        sort!(selected)
+        for j in selected
+            value += _scale_space_pair(x, right[j], denominator, reflection_denominator)
+        end
+    end
+    return value
 end
 
 """

@@ -28,6 +28,8 @@
   Handle training folds with no finite bars without consulting held-out data.
 
 * Add persistence scale-space and persistence weighted Gaussian kernels, including optional outer Gaussian embedding kernels.
+* Screen scale-space kernel pairs whose heat terms round to zero, preserving
+  the order of the remaining contributions.
 * Add weighted Euclidean Wasserstein Fréchet means, diagram averaging, variance and convergence diagnostics with essential-interval support.
 * Fix asymmetric empty-diagram handling in Bottleneck and Wasserstein (bitwise operator precedence previously returned zero for some nonempty comparisons).
 
