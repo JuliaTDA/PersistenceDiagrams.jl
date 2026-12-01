@@ -69,6 +69,22 @@ end
     @test isequal(kernel(overflow, diagonal), kernel(overflow.intervals, diagonal.intervals))
 end
 
+@testset "Scale-space integer coincidences" begin
+    left = PersistenceDiagram([fill((-0.0, 2.0), 40); fill((-2.0, -0.0), 16);
+                               fill((1.0, 1.0), 8); fill((0.0, Inf), 4)])
+    right = PersistenceDiagram([fill((-2.0, 0.0), 11); fill((0.0, 2.0), 17);
+                                fill((1.0, 2.0), 13)])
+    shifted = PersistenceDiagram([(b + 1 / 32, d + 1 / 32) for (b, d) in right])
+    for sigma in (0.000125, prevfloat(1 / (8 * 746)), nextfloat(1 / (8 * 746)))
+        kernel = PersistenceScaleSpaceKernel(; sigma)
+        @test isequal(kernel(left, right), kernel(left.intervals, right.intervals))
+        @test isequal(kernel(left, left), kernel(left.intervals, left.intervals))
+        @test isequal(kernel(left, shifted), kernel(left.intervals, shifted.intervals))
+    end
+    sigma = 0.000125
+    @test PersistenceScaleSpaceKernel(; sigma)(left, right) == (40 * 17 + 16 * 11) / (8π * sigma)
+end
+
 @testset "Prepared persistence-weighted Gaussian Gram matrices" begin
     diagrams = [PersistenceDiagram([(0.0, Inf)]), PersistenceDiagram(PersistenceInterval[]),
         PersistenceDiagram([(0.0, 0.0), (0.0, 1.0), (0.0, 1.0)]),

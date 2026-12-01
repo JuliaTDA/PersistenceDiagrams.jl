@@ -53,6 +53,10 @@ function (k::PersistenceScaleSpaceKernel)(left::PersistenceDiagram, right::Persi
         return _scale_space_generic(k, left, right)
     end
     (isempty(l) || isempty(r)) && return 0.0
+    if inv(denominator) >= 746.0 && all(_scale_space_integer_point, l) &&
+            (l === r || all(_scale_space_integer_point, r))
+        return _scale_space_coincidences(l, r) / normalization
+    end
     value = _scale_space_sum(l, r, denominator, 4 * k.sigma)
     return value / normalization
 end
@@ -68,6 +72,25 @@ function _scale_space_points(diagram)
         lifetime > 0 && push!(points, (b, d, lifetime))
     end
     return points
+end
+
+_scale_space_integer_point(p) = isinteger(p[1]) && isinteger(p[2])
+
+function _scale_space_coincidences(left, right)
+    # Any distinct integer coordinates differ by at least one. At this
+    # scale they contribute zero, and the reflected part of every exact
+    # coincidence is rounded away because each persistence is at least one.
+    counts = Dict{Tuple{Float64,Float64},Int}()
+    for (b, d, _) in right
+        key = (b + 0.0, d + 0.0) # Canonicalize signed zeros for dictionary equality.
+        counts[key] = get(counts, key, 0) + 1
+    end
+    matches = Int128(0)
+    for (b, d, _) in left
+        matches += get(counts, (b + 0.0, d + 0.0), 0)
+    end
+    # Sequential Float64 additions of one stop increasing at 2^53.
+    return Float64(min(matches, Int64(1) << 53))
 end
 
 @inline function _scale_space_pair(x, y, denominator, reflection_denominator)
