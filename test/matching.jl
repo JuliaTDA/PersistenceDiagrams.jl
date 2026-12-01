@@ -285,6 +285,40 @@ end
     end
 end
 
+@testset "Sparse Wasserstein graph leaves" begin
+    PD = TDAPersistenceDiagrams
+    a = PersistenceDiagram([(0.0, 4.0), (34.0, 35.0), (100.0, 102.0)])
+    b = PersistenceDiagram(vcat(
+        [(i / 64, 4 + i / 64) for i in 32:-1:1],
+        [(Float64(i), i + 0.25) for i in 64:-1:32],
+        [(100.125, 102.125), (100.25, 101.0), (101.75, 102.0)],
+    ))
+    for (metric, power) in ((Wasserstein(), Val(1)), (Wasserstein(2, 2), Val(2)))
+        rows = PD._wasserstein_points(a, metric)
+        cols = PD._wasserstein_points(b, metric)
+        order = sortperm(cols.births)
+        offsets = [1]
+        targets = Int32[]
+        weights = Float64[]
+        for i in eachindex(rows.ids)
+            for (j, k) in enumerate(order)
+                cost = PD._wasserstein_pair_cost(
+                    rows.births[i] - cols.births[k], rows.deaths[i] - cols.deaths[k], power
+                )
+                weight = cost - (rows.diagonal[i] + cols.diagonal[k])
+                if weight < 0
+                    push!(targets, j)
+                    push!(weights, weight)
+                end
+            end
+            push!(offsets, length(weights) + 1)
+        end
+        graph = PD._sparse_wasserstein_graph(rows, cols, power, length(weights))
+        @test isequal(graph, (offsets, targets, weights, order))
+        @test PD._sparse_wasserstein_graph(rows, cols, power, length(weights) - 1) === nothing
+    end
+end
+
 @testset "Sparse Wasserstein matching" begin
     PD = TDAPersistenceDiagrams
     # A later row can take an occupied column and move its owner to the diagonal.

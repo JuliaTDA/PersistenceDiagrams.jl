@@ -6,8 +6,10 @@ struct _WassersteinBox
     max_diagonal::Float64
 end
 
+const _WASSERSTEIN_LEAF_SIZE = 8sizeof(UInt32)
+
 function _wasserstein_boxes(births, deaths, diagonal)
-    block = 32
+    block = _WASSERSTEIN_LEAF_SIZE
     blocks = cld(length(births), block)
     base = nextpow(2, blocks)
     empty = _WassersteinBox(Inf, -Inf, Inf, -Inf, -Inf)
@@ -33,6 +35,12 @@ function _wasserstein_boxes(births, deaths, diagonal)
     return boxes, base, block
 end
 
+@inline _wasserstein_leaf_cost(dx, dy, power) = _wasserstein_pair_cost(dx, dy, power)
+# The sum is nonnegative. Keep the rounded square root and square while
+# letting LLVM vectorize the leaf without a scalar domain check.
+@inline _wasserstein_leaf_cost(dx, dy, ::Val{2}) =
+    abs2(Core.Intrinsics.sqrt_llvm(abs2(dx) + abs2(dy)))
+
 # Visit only boxes whose nearest possible pair beats the largest available
 # diagonal budget. Both bounds use the same arithmetic as the leaf test.
 function _sparse_wasserstein_row!(edges, slot, rows, i, geometry, power)
@@ -50,15 +58,37 @@ function _sparse_wasserstein_row!(edges, slot, rows, i, geometry, power)
                 continue
             end
             first = 1 + (node - base) * block
-            for j in first:min(first + block - 1, length(births))
-                cost = _wasserstein_pair_cost(b - births[j], d - deaths[j], power)
-                weight = cost - (a + diagonal[j])
-                if weight < 0
-                    if !isnothing(edges)
-                        edges[1][slot] = Int32(j)
-                        edges[2][slot] = weight
+            stop = min(first + block - 1, length(births))
+            if isnothing(edges)
+                @simd for j in first:stop
+                    cost = _wasserstein_leaf_cost(b - births[j], d - deaths[j], power)
+                    slot += (cost - (a + diagonal[j])) < 0
+                end
+            else
+                targets, weights, scratch = edges
+                mask = UInt32(0)
+                @simd for j in first:stop
+                    cost = _wasserstein_leaf_cost(b - births[j], d - deaths[j], power)
+                    weight = cost - (a + diagonal[j])
+                    k = j - first
+                    scratch[k + 1] = weight
+                    mask |= ifelse(weight < 0, UInt32(1) << k, UInt32(0))
+                end
+                count = stop - first + 1
+                if mask == typemax(UInt32) >>> (block - count)
+                    @simd for k in 0:(count - 1)
+                        targets[slot + k] = Int32(first + k)
+                        weights[slot + k] = scratch[k + 1]
                     end
-                    slot += 1
+                    slot += count
+                else
+                    while !iszero(mask)
+                        k = trailing_zeros(mask)
+                        mask &= mask - UInt32(1)
+                        targets[slot] = Int32(first + k)
+                        weights[slot] = scratch[k + 1]
+                        slot += 1
+                    end
                 end
             end
         end
@@ -91,9 +121,10 @@ function _sparse_wasserstein_graph(rows, cols, power, max_edges)
     count = last(offsets) - 1
     targets = Vector{Int32}(undef, count)
     weights = Vector{Float64}(undef, count)
+    scratch = Vector{Float64}(undef, block)
     @inbounds for i in 1:n
         _sparse_wasserstein_row!(
-            (targets, weights), offsets[i], rows, i, geometry, power
+            (targets, weights, scratch), offsets[i], rows, i, geometry, power
         )
     end
     return offsets, targets, weights, order
@@ -166,6 +197,10 @@ function _bin_wasserstein_rows!(offsets, targets, weights)
             cursor[bin] += 1
             minima[block + bin] = min(minima[block + bin], weight)
         end
+        # Bound every remaining bin, including across empty bins.
+        for bin in (block + bins - 1):-1:(block + 1)
+            minima[bin] = min(minima[bin], minima[bin + 1])
+        end
         pos = 1
         for bin in 1:bins
             count = cursor[bin]
@@ -218,7 +253,7 @@ function _sparse_shortest_assignment(offsets, targets, weights, m, minima=nothin
                 # Use the same arithmetic as a relaxation. The bound tracks
                 # increases in column potentials, including roundoff changes.
                 if !isnothing(minima) && base + minima[bin] - highest_dual >= terminal
-                    continue
+                    break
                 end
                 for edge in offsets[bin]:(offsets[bin + 1] - 1)
                     j = Int(targets[edge])
