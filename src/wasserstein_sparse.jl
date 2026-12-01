@@ -130,6 +130,39 @@ function _sparse_wasserstein_graph(rows, cols, power, max_edges)
     return offsets, targets, weights, order
 end
 
+# The targets are still sorted within each row. Overlapping column ranges
+# must stay together, and disjoint ranges can be processed independently.
+function _wasserstein_component_order(offsets, targets, m)
+    rightmost = zeros(Int32, m)
+    n = length(offsets) - 1
+    @inbounds for i in 1:n
+        first = offsets[i]
+        stop = offsets[i + 1] - 1
+        if first <= stop
+            j = targets[first]
+            rightmost[j] = max(rightmost[j], targets[stop])
+        end
+    end
+    group = 0
+    stop = Int32(0)
+    @inbounds for j in 1:m
+        last = rightmost[j]
+        if j > stop && last >= j
+            group += 1
+        end
+        stop = max(stop, last)
+        rightmost[j] = group
+    end
+    group <= 1 && return nothing
+    row_groups = Vector{Int32}(undef, n)
+    @inbounds for i in 1:n
+        first = offsets[i]
+        row_groups[i] = first == offsets[i + 1] ? 0 : rightmost[targets[first]]
+    end
+    issorted(row_groups) && return nothing
+    return sortperm(row_groups)
+end
+
 @inline function _assignment_heap_update!(heap, positions, distance, j, slot)
     @inbounds while slot > 1
         parent = slot >>> 1
@@ -228,7 +261,7 @@ end
 # the two diagonal costs and charges the pair cost. Every row also has a
 # private, zero-cost deletion edge. Free columns and deletion edges end an
 # augmenting path, so only occupied real columns need heap entries.
-function _sparse_shortest_assignment(offsets, targets, weights, m, minima=nothing)
+function _sparse_shortest_assignment(offsets, targets, weights, m, minima=nothing, roots=nothing)
     bins = isnothing(minima) ? 1 : _WASSERSTEIN_WEIGHT_BINS
     n = (length(offsets) - 1) ÷ bins
     highest_dual = 0.0
@@ -239,7 +272,7 @@ function _sparse_shortest_assignment(offsets, targets, weights, m, minima=nothin
     distance = Vector{Float64}(undef, m)
     heap = Vector{Int}(undef, m)
     positions, seen = Vector{Int}(undef, m), zeros(Int, m)
-    @inbounds for root in 1:n
+    @inbounds for root in (isnothing(roots) ? (1:n) : roots)
         i, drop_row, sink = root, root, 0
         pending, reached = 0, 0
         current, terminal = 0.0, 0.0
@@ -323,8 +356,9 @@ function _sparse_wasserstein_matches(rows, cols, w)
     offsets, targets, weights, order = graph
     # The extra pass pays off when augmenting paths have many candidate edges.
     assignment = if n >= 1024 && length(weights) >= 64n
+        roots = _wasserstein_component_order(offsets, targets, m)
         bins, minima = _bin_wasserstein_rows!(offsets, targets, weights)
-        _sparse_shortest_assignment(bins, targets, weights, m, minima)
+        _sparse_shortest_assignment(bins, targets, weights, m, minima, roots)
     else
         _sparse_shortest_assignment(offsets, targets, weights, m)
     end

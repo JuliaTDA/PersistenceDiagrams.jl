@@ -285,6 +285,20 @@ end
     end
 end
 
+@testset "Independent sparse Wasserstein column ranges" begin
+    PD = TDAPersistenceDiagrams
+    offsets = [1, 3, 5, 7, 9, 9]
+    targets = Int32[6, 7, 1, 2, 6, 7, 1, 2]
+    weights = [-1.0, -1.0, -1.0, -1.0, -2.0, -3.0, -2.0, -3.0]
+    order = PD._wasserstein_component_order(offsets, targets, 7)
+    @test order == [5, 2, 4, 1, 3]
+    bins, minima = PD._bin_wasserstein_rows!(offsets, targets, weights)
+    expected = [6, 1, 7, 2, 0]
+    @test PD._sparse_shortest_assignment(bins, targets, weights, 7, minima) == expected
+    @test PD._sparse_shortest_assignment(bins, targets, weights, 7, minima, order) == expected
+    @test PD._wasserstein_component_order([1, 3, 5, 7], Int32[1, 5, 4, 8, 2, 3], 8) === nothing
+end
+
 @testset "Sparse Wasserstein graph leaves" begin
     PD = TDAPersistenceDiagrams
     a = PersistenceDiagram([(0.0, 4.0), (34.0, 35.0), (100.0, 102.0)])
