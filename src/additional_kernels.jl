@@ -102,11 +102,12 @@ end
 function _scale_space_sum(left, right, denominator, reflection_denominator)
     # Check the largest span first. If even that cannot skip a pair,
     # avoid sorting the coordinates and screening the row windows.
-    span = ntuple(Val(2)) do axis
+    bounds = ntuple(Val(2)) do axis
         lmin, lmax = extrema(p -> p[axis], left)
         rmin, rmax = extrema(p -> p[axis], right)
-        max(rmax - lmin, lmax - rmin)
+        min(lmin, rmin), max(rmax - lmin, lmax - rmin)
     end
+    span = (bounds[1][2], bounds[2][2])
     axis = span[1] >= span[2] ? 1 : 2
     if span[axis]^2 / denominator >= 746.0
         order = sortperm(right; by=p -> p[axis])
@@ -125,9 +126,78 @@ function _scale_space_sum(left, right, denominator, reflection_denominator)
                                            axis, order, coordinates, outside)
         end
     end
+    if length(left) >= cld(16_384, length(right))
+        origin = (bounds[1][1], bounds[2][1])
+        grid_value = _scale_space_grid_sum(left, right, origin, span, denominator,
+                                          reflection_denominator)
+        isnothing(grid_value) || return grid_value
+        if length(right) >= 32
+            return _scale_space_batched_sum(left, right, denominator, reflection_denominator)
+        end
+    end
     value = 0.0
     @inbounds for x in left, y in right
         value += _scale_space_pair(x, y, denominator, reflection_denominator)
+    end
+    return value
+end
+
+function _scale_space_batched_sum(left, right, denominator, reflection_denominator)
+    # Vectorize the independent arguments. Accumulate exp * expm1 in the
+    # original order so the summation has the same rounding as the scalar
+    # loop, including for very short bars.
+    tile = min(64, length(right))
+    distance_arguments = Vector{Float64}(undef, tile)
+    reflection_arguments = similar(distance_arguments)
+    value = 0.0
+    @inbounds for (xb, xd, xp) in left
+        for lo in 1:tile:length(right)
+            count = min(tile, length(right) - lo + 1)
+            @simd for i in 1:count
+                yb, yd, yp = right[lo + i - 1]
+                distance_arguments[i] = -((xb - yb)^2 + (xd - yd)^2) / denominator
+                reflection_arguments[i] = -(xp * yp) / reflection_denominator
+            end
+            for i in 1:count
+                value += exp(distance_arguments[i]) * (-expm1(reflection_arguments[i]))
+            end
+        end
+    end
+    return value
+end
+
+function _scale_space_grid_sum(left, right, origin, span, denominator, reflection_denominator)
+    # Bound each table to roughly 1 MiB. Refine only to a dyadic scale,
+    # so the encoded distances, products and their decoded values are exact.
+    max_index = 1 << 17
+    max_distance = span[1]^2 + span[2]^2
+    max_product = maximum(last, left) * maximum(last, right)
+    bound = max(max_distance, max_product)
+    bound <= max_index || return nothing
+
+    scale = 1
+    for points in (left, right), point in points, coordinate in point
+        while !isinteger(coordinate * scale)
+            scale *= 2
+            (scale <= 256 && bound * scale^2 <= max_index) || return nothing
+        end
+    end
+    squared_scale = scale^2
+    last_distance = Int(max_distance * squared_scale)
+    last_product = Int(max_product * squared_scale)
+    entries = last_distance + last_product + 2
+    length(left) >= cld(8entries, length(right)) || return nothing
+
+    gaussian = [exp(-(i / squared_scale) / denominator) for i in 0:last_distance]
+    reflection = [-expm1(-(i / squared_scale) / reflection_denominator) for i in 0:last_product]
+    encode(points) = [(Int((b - origin[1]) * scale), Int((d - origin[2]) * scale),
+                       Int(p * scale)) for (b, d, p) in points]
+    l = encode(left)
+    r = left === right ? l : encode(right)
+    value = 0.0
+    @inbounds for (xb, xd, xp) in l, (yb, yd, yp) in r
+        squared_distance = (xb - yb)^2 + (xd - yd)^2
+        value += gaussian[squared_distance + 1] * reflection[xp * yp + 1]
     end
     return value
 end

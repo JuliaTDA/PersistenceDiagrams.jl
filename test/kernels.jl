@@ -85,6 +85,28 @@ end
     @test PersistenceScaleSpaceKernel(; sigma)(left, right) == (40 * 17 + 16 * 11) / (8π * sigma)
 end
 
+@testset "Dense scale-space batches and dyadic grids" begin
+    left = [(Float64(i % 23), Float64(i % 23 + i % 11 + 1)) for i in 1:139]
+    right = [(Float64(i % 17), Float64(i % 17 + i % 9 + 1)) for i in 259:-1:1]
+    for (scale, offset) in ((1.0, 0.0), (16.0, -8.0), (256.0, 0.0), (4.0, 2.0^40))
+        a = PersistenceDiagram([(b / scale + offset, d / scale + offset) for (b, d) in left])
+        b = PersistenceDiagram([(b / scale + offset, d / scale + offset) for (b, d) in right])
+        kernel = PersistenceScaleSpaceKernel(; sigma=0.7 / scale^2)
+        @test isequal(kernel(a, b), kernel(a.intervals, b.intervals))
+        @test isequal(kernel(a, a), kernel(a.intervals, a.intervals))
+    end
+
+    # A single off-grid endpoint must not be quantized. Tiny lifetimes
+    # also exercise the cancellation-resistant expm1 sum in an odd tile.
+    a = PersistenceDiagram([(i / 139, i / 139 + 2.0^-40) for i in 1:139])
+    b = PersistenceDiagram([(i / 259, i / 259 + 2.0^-38) for i in 259:-1:1])
+    grid = PersistenceDiagram(left)
+    off_grid = PersistenceDiagram([right; (nextfloat(1.0), 2.0)])
+    kernel = PersistenceScaleSpaceKernel(; sigma=0.7)
+    @test isequal(kernel(a, b), kernel(a.intervals, b.intervals))
+    @test isequal(kernel(grid, off_grid), kernel(grid.intervals, off_grid.intervals))
+end
+
 @testset "Prepared persistence-weighted Gaussian Gram matrices" begin
     diagrams = [PersistenceDiagram([(0.0, Inf)]), PersistenceDiagram(PersistenceInterval[]),
         PersistenceDiagram([(0.0, 0.0), (0.0, 1.0), (0.0, 1.0)]),

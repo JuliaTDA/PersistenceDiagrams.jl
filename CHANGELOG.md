@@ -32,6 +32,8 @@
   the order of the remaining contributions.
 * Count identical integer bars directly when the scale-space kernel's
   Gaussian rounds to zero at a distance of one.
+* Vectorize dense scale-space exponent arguments and cache exact values on
+  compact dyadic grids while retaining the ordered sum.
 * Add weighted Euclidean Wasserstein Fréchet means, diagram averaging, variance and convergence diagnostics with essential-interval support.
 * Fix asymmetric empty-diagram handling in Bottleneck and Wasserstein (bitwise operator precedence previously returned zero for some nonempty comparisons).
 
