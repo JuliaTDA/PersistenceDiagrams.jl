@@ -137,7 +137,9 @@ end
         scapes = Landscapes(8, -8.0, 8.0; length=64)
         scapes.landscapes[2] = Landscape(10, -4.0, 8.0; length=64)
         @test isequal(scapes(large_diagram), hcat([layer(large_diagram) for layer in scapes.landscapes]...))
-        @test Landscapes(1, -8.0, 8.0; length=64)(large_diagram) == Landscape(1, -8.0, 8.0; length=64)(large_diagram)
+        single_layer = Landscapes(1, -8.0, 8.0; length=64)(large_diagram)
+        @test size(single_layer) == (64, 1)
+        @test single_layer[:, 1] == Landscape(1, -8.0, 8.0; length=64)(large_diagram)
     end
 
     @testset "a silhuette is equivalent to the sum of landscapes" begin
