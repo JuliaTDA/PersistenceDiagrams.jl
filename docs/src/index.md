@@ -1,4 +1,11 @@
-# TDAPersistenceDiagrams.jl
+```@raw html
+---
+layout: home
+title: "TDAPersistenceDiagrams.jl"
+description: "Match topological features, measure distances between shapes and turn persistence diagrams into features for learning."
+landing: {"heading": "Compare persistence diagrams", "summary": "Match topological features, measure distances between shapes and turn persistence diagrams into features for learning.", "actions": [{"text": "Start the guide", "link": "/basics.html"}, {"text": "Distances", "link": "/distances.html"}], "figure": {"text": "Where does a disappearing loop go?", "link": "/compare_shapes.html", "alt": "Two diagrams are matched, with one unmatched feature sent to the diagonal."}, "guides": [{"text": "Distances and matchings", "link": "/distances.html", "detail": "Understand which pairs contribute to a distance."}, {"text": "Diagram averages", "link": "/means.html", "detail": "Summarize a collection of persistence diagrams."}, {"text": "Vectorization", "link": "/vectorization.html", "detail": "Build landscapes, images and other numerical features."}]}
+---
+```
 
 Compare, visualize, and vectorize persistence diagrams in Julia.
 A diagram records the birth and death of each topological feature.
@@ -6,7 +13,6 @@ This package provides the diagram type and tools for working with it.
 [TDARipserer.jl](https://github.com/JuliaTDA/Ripserer.jl) computes diagrams
 from raw geometric data.
 
-[![Matching of three features from one diagram to two in the other. One feature goes to the diagonal.](assets/diagram-matching.png)](compare_shapes.md)
 
 **[Where does a disappearing loop go?](compare_shapes.md)** Follow an
 optimal matching from two diagrams to a single distance.

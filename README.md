@@ -84,3 +84,7 @@ tests and downstream integration tests after syncing.
 
 The original MIT copyright and license are retained in [LICENSE](LICENSE),
 with an additional copyright notice for JuliaTDA contributions.
+
+
+When publishing the first tagged VitePress build, migrate the old GitHub Pages
+version symlinks using the [deployment guide](https://luxdl.github.io/DocumenterVitepress.jl/stable/manual/get_started#_5-update-your-deployment).
