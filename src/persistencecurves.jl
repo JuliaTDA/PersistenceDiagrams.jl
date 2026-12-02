@@ -560,7 +560,7 @@ The first `n` persistence landscapes.
     fun((b, d), _, t) = max(min(t - b, d - t), 0)
     stat = get(sort(values, rev=true), k, 0.0)
 
-Vectorizes to a matrix where each column is a landscape.
+Returns a matrix where each column is a landscape. With one landscape, returns a vector.
 
 # See also
 
@@ -600,6 +600,7 @@ function Base.show(io::IO, ls::Landscapes)
 end
 
 function (ls::Landscapes)(diagram)
+    length(ls.landscapes) == 1 && return only(ls.landscapes)(diagram)
     return mapreduce(l -> l(diagram), hcat, ls.landscapes)
 end
 
