@@ -40,8 +40,8 @@
 }
 
 @media (min-width: 960px) {
-  :root:has(.VPContent.has-sidebar) {
-    --vp-sidebar-width: 260px;
+  .VPNavBar.has-sidebar .VPNavBarTitle .title {
+    font-size: 1.1rem;
   }
 }
 
